@@ -331,6 +331,15 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
                                         value="text/html; charset=utf-8",
                                     ),
                                 ),
+                                # The embedded code is single-use and short-
+                                # lived: never let the browser cache or a
+                                # service worker replay a stale page.
+                                HeaderValueOption(
+                                    header=HeaderValue(
+                                        key="Cache-Control",
+                                        value="no-store",
+                                    ),
+                                ),
                             ],
                             body=render_bootstrap_html(
                                 redirect_path=frontend_oidc_path(provider),

@@ -128,6 +128,24 @@ def test_check_document_navigation_returns_bootstrap_page(
     assert "/auth/openid/broker?code=" in resp.denied_response.body
 
 
+def test_check_bootstrap_page_is_not_cacheable(grpc_servicer, email_client_cert_pem):
+    """The bootstrap page embeds a single-use, short-TTL authorization code, so
+    it must never be reused from the browser HTTP cache or a PWA service worker
+    (a replayed stale code fails at the OP with `invalid_grant`)."""
+    req = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path="/",
+        client_cert_pem=email_client_cert_pem,
+        headers={"sec-fetch-dest": "document"},
+    )
+    resp = grpc_servicer.servicer.Check(req, None)
+    headers = [h.header for h in resp.denied_response.headers]
+    cache_control = [h.value for h in headers if h.key == "Cache-Control"]
+    assert cache_control == ["no-store"]
+    added = {h.key: h.value for h in headers}
+    assert added["Content-Type"] == "text/html; charset=utf-8"
+
+
 def test_check_denies_bootstrap_when_cert_has_no_email(
     grpc_servicer, trusted_client_cert_pem
 ):
