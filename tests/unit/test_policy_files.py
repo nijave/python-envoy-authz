@@ -116,6 +116,7 @@ def test_explicit_null_path_rejected(tmp_path, rules):
         app_doc("- id: Bad\n  effect: permit\n  match: {uid: [alice]}", app="App"),
         app_doc("- id: -bad\n  effect: permit\n  match: {uid: [alice]}"),
         app_doc("[]", host="app.example.test:443"),
+        app_doc("[]", host=".".join(["a" * 63] * 4)),
     ],
 )
 def test_invalid_names(tmp_path, doc):

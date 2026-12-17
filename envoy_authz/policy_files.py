@@ -19,7 +19,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
 class Rule(Strict):
@@ -59,6 +59,10 @@ class Rule(Strict):
                 if key == "uid" and not UID.fullmatch(value):
                     raise ValueError("invalid uid")
         return self
+
+
+def valid_host(host: str) -> bool:
+    return len(host) <= 253 and all(LABEL.fullmatch(s) for s in host.split("."))
 
 
 class Application(Strict):
@@ -157,9 +161,7 @@ def read_bundle(root: Path) -> tuple[Document, str]:
         raise ValueError("invalid group member")
     hosts, ids = set(), set()
     for app in merged.applications.values():
-        if app.host in hosts or not all(
-            LABEL.fullmatch(s) for s in app.host.split(".")
-        ):
+        if app.host in hosts or not valid_host(app.host):
             raise ValueError("duplicate or invalid host")
         hosts.add(app.host)
         for rule in app.rules:
