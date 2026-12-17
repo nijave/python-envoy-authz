@@ -1,0 +1,34 @@
+version: 1
+applications:
+  frigate:
+    host: frigate.example.test
+    response: frigate_proxy
+    rules:
+      - id: scrape
+        effect: permit
+        public: true
+        path: /api/metrics
+      - id: household-cameras
+        effect: permit
+        match: {group: [household]}
+      - id: shared-tablet
+        effect: forbid
+        match: {uid: [alice], device: [tablet]}
+  paseo:
+    host: shell.example.test
+    response: passthrough
+    rules:
+      - id: managed-desktop
+        effect: permit
+        match: {uid: [alice], device: [desktop], organization: [homelab]}
+  vikunja:
+    host: tasks.example.test
+    response: vikunja
+    rules:
+      - id: tasks
+        effect: permit
+        match: {group: [household]}
+      - id: exclude-one-issuance
+        effect: forbid
+        match:
+          sha256: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
