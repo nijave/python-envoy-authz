@@ -26,12 +26,16 @@ class Settings(BaseSettings):
     ha_ca_certificate: str  # PEM
     ha_crl: str | None = None  # PEM
 
-    # --- OP / federator (opt-in) ---
-    # Federation is OFF unless all three of idp_issuer, secret_key and
-    # providers_file are supplied. This keeps the pre-federation deployment
-    # (the k8s manifest, which sets only the two vars above) starting and
-    # behaving exactly as it did: mTLS allow gate + Frigate proxy secret, no OP
-    # mounted and no federator wired. See `Settings.federation`.
+    # --- policy gate (Cedar drop-ins) ---
+    # The application snapshot directory, loaded once at startup. DEVICE_DOMAIN
+    # is the DNS suffix device certificates must present. FRIGATE_PROXY_HOST
+    # independently binds where the proxy secret may be sent; it is a
+    # credential-destination limit only and can never authorize a request.
+    policy_dir: str = "/etc/envoy-authz/policy.d"
+    device_domain: str = "ha.apps.somemissing.info"
+    frigate_proxy_host: str | None = None
+
+    # Only the vikunja response requires the optional federator.
     idp_issuer: str | None = None
     secret_key: SecretStr | None = None
     providers_file: str | None = None

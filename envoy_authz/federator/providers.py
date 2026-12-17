@@ -28,10 +28,7 @@ DEFAULT_SCOPE = "openid profile email"
 class Provider(BaseModel):
     """One downstream backend the federator can federate to."""
 
-    # Envoy request hosts this backend federates for. An ALLOWLIST: a host that
-    # matches no provider is allowed through with no header rather than being
-    # federated, so attaching this ext_authz to an unrelated vhost cannot
-    # silently inject this backend's bearer into it.
+    # Startup checks this allowlist before binding a federation response.
     hosts: list[str]
     client_id: str
     client_secret: str

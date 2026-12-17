@@ -1,6 +1,7 @@
 import json
 import logging
 import urllib.parse
+from pathlib import Path
 
 import grpc
 from cryptography import x509
@@ -26,19 +27,20 @@ from .federator.session import CachedSession, SessionCache, get_bearer
 from .federator.store import create_authorization_code
 from .federator.subject import MissingUidError, Subject, derive_subject
 from .federator.vikunja import DownstreamError, VikunjaClient, callback_path
+from .policy import Engine
+from .policy_facts import certificate_facts
 
 logger = logging.getLogger(__name__)
 
-FRIGATE_HOST = "frigate.apps.somemissing.info"
-
-# Headers never emitted to logs (they may carry a bearer / refresh cookie).
-_SENSITIVE_HEADERS = frozenset(("authorization", "proxy-authorization", "cookie"))
+# Avoid logging credentials, forwarded certificates or URLs with OAuth codes.
+_LOGGABLE_HEADERS = frozenset(("x-request-id", "content-type", "accept"))
 
 # Federation is OPT-IN (see config.Settings.federation): when it is not
-# configured the lifespan never calls init_federator, these stay None, and Check
-# behaves exactly as it did before federation existed — mTLS allow gate plus the
-# Frigate proxy secret. That is a deliberate, logged configuration state, not a
-# fallback for a half-wired federator.
+# configured the lifespan never calls init_federator, these stay None, and
+# startup rejects any `vikunja` response profile, so every allowed request
+# dispatches a non-federated response (passthrough or Frigate proxy secret).
+# That is a deliberate, logged configuration state, not a fallback for a
+# half-wired federator.
 _vikunja: VikunjaClient | None = None
 _SESSIONS: SessionCache | None = None
 
@@ -91,9 +93,6 @@ def _deny(retryable: bool):
     so clients can retry; 401 for terminal (4xx). Both keep PERMISSION_DENIED at
     the gRPC status and the existing `{"error": "Unauthorized"}` body.
 
-    NOTE: the Frigate/mTLS deny path below still uses 403 Forbidden; consider
-    aligning it with this 401/503 scheme in a future change. Do NOT change the
-    Frigate path now.
     """
     code = (
         http_status_pb2.StatusCode.ServiceUnavailable
@@ -114,7 +113,8 @@ def _record_span(
     allowed: bool,
     host: str,
     path: str,
-    frigate_bypass: bool,
+    application: str,
+    public_access: bool,
     client_cert: x509.Certificate | None,
 ) -> None:
     """Annotate the current span with the authz decision (best-effort).
@@ -130,7 +130,8 @@ def _record_span(
         span.set_attribute("authz.allowed", allowed)
         span.set_attribute("authz.host", host)
         span.set_attribute("authz.path", path)
-        span.set_attribute("authz.frigate_metrics_bypass", frigate_bypass)
+        span.set_attribute("authz.application", application)
+        span.set_attribute("authz.public_access", public_access)
         if client_cert is not None:
             identity = parse_client_identity(client_cert).model_dump(exclude_none=True)
             for key, value in identity.items():
@@ -142,23 +143,71 @@ def _record_span(
         logger.exception("Failed to record authz span attributes")
 
 
+def _forbidden():
+    """Policy-deny shape: gRPC PERMISSION_DENIED, HTTP 403, no credential."""
+    return external_auth_pb2.CheckResponse(
+        status=status_pb2.Status(code=code_pb2.PERMISSION_DENIED),
+        denied_response=external_auth_pb2.DeniedHttpResponse(
+            status=http_status_pb2.HttpStatus(
+                code=http_status_pb2.StatusCode.Forbidden
+            ),
+            body='{"error": "Unauthorized"}',
+        ),
+    )
+
+
+def _ok(headers: list[HeaderValueOption]):
+    """The only success response builder; always reached via a policy allow."""
+    return external_auth_pb2.CheckResponse(
+        status=status_pb2.Status(code=code_pb2.OK),
+        ok_response=external_auth_pb2.OkHttpResponse(headers=headers),
+    )
+
+
 class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
     """Simple Envoy External Authorization Service"""
 
     def __init__(self, config: Config):
         self._config = config
+        # Load the immutable Cedar snapshot once, before serving. Any startup
+        # error here must prevent the process from serving at all.
+        if not config.settings.policy_dir.strip():
+            raise ValueError("empty policy directory")
+        self._policy = Engine(Path(config.settings.policy_dir))
+        # Host checks below only limit where a credential may be dispatched.
+        # They can reject configuration; they can never permit a request.
+        for app in self._policy.apps.values():
+            if (
+                app.response == "frigate_proxy"
+                and app.host != config.settings.frigate_proxy_host
+            ):
+                raise ValueError("unbound proxy credential destination")
+            if app.response == "vikunja" and (
+                not config.settings.federation()
+                or _vikunja is None
+                or _SESSIONS is None
+                or get_provider("vikunja") is None
+                or provider_for_host(app.host) is not get_provider("vikunja")
+            ):
+                raise ValueError("unbound federation destination")
+        logger.info(
+            "Loaded policy digest=%s apps=%s",
+            self._policy.digest,
+            sorted(self._policy.apps),
+        )
 
     def Check(self, request, context):
         """Entry point called by Envoy to authorize a request"""
 
         headers = dict(request.attributes.request.http.headers)
         path = request.attributes.request.http.path
+        log_path = path.partition("?")[0]
 
         logger.info(
             "Request received",
             extra={
                 "host": request.attributes.request.http.host,
-                "path": path,
+                "path": log_path,
                 "principal": request.attributes.source.principal,
             },
         )
@@ -169,7 +218,7 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             logger.debug(
                 "Headers: %s",
                 {
-                    k: "***" if k.lower() in _SENSITIVE_HEADERS else v
+                    k: v if k.lower() in _LOGGABLE_HEADERS else "***"
                     for k, v in headers.items()
                 },
             )
@@ -183,210 +232,208 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
                 self._config.ha_ca_store,
             )
 
-        # Figure out if a request should be allowed (can be arbitrary criteria)
-        frigate_metrics_bypass = (
-            # Requests to the frigate metrics endpoint don't need auth
-            request.attributes.request.http.host == FRIGATE_HOST
-            and path == "/api/metrics"
-        )
-        allowed = frigate_metrics_bypass or (
-            # Requests should contain a valid client certificate from the
-            # Home Assistant CA
-            client_cert is not None
-        )
-
+        # Policy decides. The application ID comes from Contour's context only;
+        # it is never inferred from a header or the request host. A supplied
+        # certificate that fails verification or fact extraction denies here
+        # too (even on a public path): only an absent certificate is anonymous.
+        http = request.attributes.request.http
+        name = request.attributes.context_extensions.get("application", "")
+        response = None
+        if not raw_certificate or client_cert is not None:
+            try:
+                facts = (
+                    certificate_facts(client_cert, self._config.settings.device_domain)
+                    if client_cert is not None
+                    else None
+                )
+            except ValueError:
+                logger.warning("Rejected invalid certificate identity", exc_info=True)
+            else:
+                response = self._policy.decide(name, http.host, path, facts)
         _record_span(
-            allowed=allowed,
-            host=request.attributes.request.http.host,
-            path=path,
-            frigate_bypass=frigate_metrics_bypass,
+            allowed=response is not None,
+            host=http.host,
+            path=log_path,
+            application=name if name in self._policy.apps else "",
+            public_access=response is not None and client_cert is None,
             client_cert=client_cert,
         )
+        if response is None:
+            logger.info("✗ Denied")
+            return _forbidden()
 
-        if allowed:
-            log_extra: dict = {}
-            # Parsing is best-effort and must never affect the decision. The
-            # parsed identity is reused for subject derivation below so the cert
-            # attributes are only walked once per request.
-            identity = None
-            if client_cert is not None:
-                try:
-                    identity = parse_client_identity(client_cert)
-                    log_extra["identity"] = identity.model_dump(exclude_none=True)
-                except Exception:
-                    logger.exception("Failed to parse client identity")
-            logger.info("✓ Authorized", extra=log_extra)
-
-            return_headers: list[HeaderValueOption] = []
-            host = request.attributes.request.http.host
-
-            # For allowed requests to Frigate, add the trusted proxy token header
-            # which Frigate looks for to determine if the request is from an
-            # authorized proxy. The Frigate path is orthogonal to federation:
-            # get_bearer must NOT be called here.
-            if host == FRIGATE_HOST:
-                return_headers.append(
+        # Dispatch the permitted application's response profile. This is the
+        # only success path in Check; a profile cannot grant access or degrade
+        # to a different one. Identity parsing is best-effort and never affects
+        # the decision.
+        identity = None
+        if client_cert is not None:
+            try:
+                identity = parse_client_identity(client_cert)
+            except Exception:
+                logger.exception("Failed to parse client identity")
+        logger.info(
+            "✓ Authorized",
+            extra={"identity": identity.model_dump(exclude_none=True)}
+            if identity
+            else {},
+        )
+        if response == "vikunja":
+            return self._federate(request, client_cert, identity, headers, path)
+        if response == "frigate_proxy":
+            return _ok(
+                [
                     HeaderValueOption(
                         header=HeaderValue(
                             key="X-Proxy-Secret",
                             value=self._config.frigate_proxy_secret,
                         ),
                     )
-                )
-            elif (
-                # Federate only for a host a provider explicitly CLAIMS. An
-                # allowlist, not "everything that is not Frigate": otherwise
-                # attaching this ext_authz to an unrelated vhost would silently
-                # start injecting a Vikunja bearer over that client's own
-                # credential. A host no provider claims is allowed through
-                # untouched.
-                _vikunja is not None
-                and _SESSIONS is not None
-                and client_cert is not None
-                and (provider := provider_for_host(host)) is not None
-            ):
-                try:
-                    # identity may be None here if the best-effort parse above
-                    # failed; derive_subject would then re-parse the same cert
-                    # unprotected, so failures must not escape this block and
-                    # crash the RPC (parsing must never affect the decision).
-                    subject = derive_subject(client_cert, identity)
-                except MissingUidError:
-                    # Policy, not an error: a cert with no uid is not
-                    # provisionable (keying on its per-device CN would fork the
-                    # user), so reject it without a stack trace.
-                    logger.warning("denied-no-uid: client cert has no uid (USER_ID)")
-                    return _deny(retryable=False)
-                except Exception:
-                    logger.exception("Failed to derive subject for federation")
-                    return _deny(retryable=False)
-
-                # Envoy's request.path includes the query string (Vikunja's
-                # callback is always hit as .../broker?code=...&state=...), so
-                # comparing the raw path against a bare route never matches.
-                path_no_query = path.split("?", 1)[0]
-
-                # The native app's OAuth flow (federator.app_oauth), served
-                # entirely here so the client never sees Vikunja's OIDC dance:
-                # GET /oauth/authorize -> 302 to the app's redirect_uri with a
-                # subject-bound PKCE code; POST .../oauth/token -> the federated
-                # Vikunja bearer as JSON. Checked before the browser-bootstrap
-                # branch below, since the authorize GET is itself a document
-                # navigation that branch would otherwise hijack.
-                app_response = self._maybe_app_oauth(request, path_no_query, subject)
-                if app_response is not None:
-                    return app_response
-
-                if path_no_query in (
-                    frontend_oidc_path(provider),
-                    callback_path(provider),
-                ):
-                    # Vikunja's own OIDC machinery: the callback page the
-                    # bootstrap script below navigates to, and the backend
-                    # call that page makes to redeem the code. Neither needs
-                    # (or should get) an injected bearer, and intercepting
-                    # either would break the exchange rather than complete it.
-                    logger.info("allowed-through-oidc-path sub=%s", subject.sub)
-                elif is_document_navigation(headers):
-                    # A real address-bar/link navigation, not an API/XHR call.
-                    # The Authorization header the ladder below injects is only
-                    # ever visible to Vikunja's *backend* — never to the
-                    # browser's own JS — so a browser hitting this host
-                    # directly would still fall through to Vikunja's own
-                    # client-side OIDC login, which this federator's OP has no
-                    # /oauth/authorize to answer (op/routes.py: codes are
-                    # minted server-to-server only). Do what clicking
-                    # Vikunja's "Login" button would have done instead: mint a
-                    # code, then deny with a page that stores `state` and
-                    # navigates to the callback exactly as that button would
-                    # — Envoy sends `denied_response` straight to the browser
-                    # without ever proxying this hit to Vikunja.
-                    if not subject.email:
-                        logger.warning(
-                            "cannot bootstrap sub=%s: client cert has no email "
-                            "(rfc822Name SAN)",
-                            subject.sub,
-                        )
-                        return _deny(retryable=False)
-                    code = create_authorization_code(
-                        client_id=provider.client_id,
-                        redirect_uri=provider.redirect_url,
-                        scope=provider.scope,
-                        user_id=subject.sub,
-                        email=subject.email,
-                        name=subject.name,
-                        nonce=None,
-                    )
-                    logger.info("bootstrap-redirect sub=%s", subject.sub)
-                    return external_auth_pb2.CheckResponse(
-                        status=status_pb2.Status(code=code_pb2.PERMISSION_DENIED),
-                        denied_response=external_auth_pb2.DeniedHttpResponse(
-                            status=http_status_pb2.HttpStatus(
-                                code=http_status_pb2.StatusCode.OK
-                            ),
-                            headers=[
-                                HeaderValueOption(
-                                    header=HeaderValue(
-                                        key="Content-Type",
-                                        value="text/html; charset=utf-8",
-                                    ),
-                                ),
-                                # The embedded code is single-use and short-
-                                # lived: never let the browser cache or a
-                                # service worker replay a stale page.
-                                HeaderValueOption(
-                                    header=HeaderValue(
-                                        key="Cache-Control",
-                                        value="no-store",
-                                    ),
-                                ),
-                            ],
-                            body=render_bootstrap_html(
-                                redirect_path=frontend_oidc_path(provider),
-                                code=code,
-                                state=new_state(),
-                            ),
-                        ),
-                    )
-                else:
-                    incoming_bearer = _extract_bearer(headers)
-                    try:
-                        upstream = get_bearer(
-                            subject, incoming_bearer, _vikunja, _SESSIONS
-                        )
-                    except DownstreamError as exc:
-                        logger.warning("denied-federation-failure sub=%s", subject.sub)
-                        return _deny(exc.retryable)
-                    if upstream is not None:
-                        return_headers.append(
-                            HeaderValueOption(
-                                header=HeaderValue(
-                                    key="Authorization",
-                                    value=f"Bearer {upstream}",
-                                ),
-                            )
-                        )
-                        logger.info("injected-bearer sub=%s", subject.sub)
-                    else:
-                        logger.info("allowed-through-client-bearer sub=%s", subject.sub)
-
-            return external_auth_pb2.CheckResponse(
-                status=status_pb2.Status(code=code_pb2.OK),
-                ok_response=external_auth_pb2.OkHttpResponse(
-                    headers=return_headers,
-                ),
+                ]
             )
-        else:
-            logger.info("✗ Denied")
+        if response == "passthrough":
+            # Preserve the client's own credentials; add nothing.
+            return _ok([])
+        return _forbidden()
+
+    def _federate(self, request, client_cert, identity, headers, path):
+        """The authorized `vikunja` response profile: the existing OAuth,
+        browser-bootstrap, callback and bearer logic, reachable only after a
+        Cedar allow. Downstream credential failures keep their 401/503 shapes.
+        """
+        provider = get_provider("vikunja")
+        if (
+            client_cert is None
+            or provider is None
+            or _vikunja is None
+            or _SESSIONS is None
+        ):
+            return _forbidden()
+        return_headers: list[HeaderValueOption] = []
+        try:
+            # identity may be None here if the best-effort parse above
+            # failed; derive_subject would then re-parse the same cert
+            # unprotected, so failures must not escape this block and
+            # crash the RPC (parsing must never affect the decision).
+            subject = derive_subject(client_cert, identity)
+        except MissingUidError:
+            # Policy, not an error: a cert with no uid is not
+            # provisionable (keying on its per-device CN would fork the
+            # user), so reject it without a stack trace.
+            logger.warning("denied-no-uid: client cert has no uid (USER_ID)")
+            return _deny(retryable=False)
+        except Exception:
+            logger.exception("Failed to derive subject for federation")
+            return _deny(retryable=False)
+
+        # Envoy's request.path includes the query string (Vikunja's
+        # callback is always hit as .../broker?code=...&state=...), so
+        # comparing the raw path against a bare route never matches.
+        path_no_query = path.split("?", 1)[0]
+
+        # The native app's OAuth flow (federator.app_oauth), served
+        # entirely here so the client never sees Vikunja's OIDC dance:
+        # GET /oauth/authorize -> 302 to the app's redirect_uri with a
+        # subject-bound PKCE code; POST .../oauth/token -> the federated
+        # Vikunja bearer as JSON. Checked before the browser-bootstrap
+        # branch below, since the authorize GET is itself a document
+        # navigation that branch would otherwise hijack.
+        app_response = self._maybe_app_oauth(request, path_no_query, subject)
+        if app_response is not None:
+            return app_response
+
+        if path_no_query in (
+            frontend_oidc_path(provider),
+            callback_path(provider),
+        ):
+            # Vikunja's own OIDC machinery: the callback page the
+            # bootstrap script below navigates to, and the backend
+            # call that page makes to redeem the code. Neither needs
+            # (or should get) an injected bearer, and intercepting
+            # either would break the exchange rather than complete it.
+            logger.info("allowed-through-oidc-path sub=%s", subject.sub)
+        elif is_document_navigation(headers):
+            # A real address-bar/link navigation, not an API/XHR call.
+            # The Authorization header the ladder below injects is only
+            # ever visible to Vikunja's *backend* — never to the
+            # browser's own JS — so a browser hitting this host
+            # directly would still fall through to Vikunja's own
+            # client-side OIDC login, which this federator's OP has no
+            # /oauth/authorize to answer (op/routes.py: codes are
+            # minted server-to-server only). Do what clicking
+            # Vikunja's "Login" button would have done instead: mint a
+            # code, then deny with a page that stores `state` and
+            # navigates to the callback exactly as that button would
+            # — Envoy sends `denied_response` straight to the browser
+            # without ever proxying this hit to Vikunja.
+            if not subject.email:
+                logger.warning(
+                    "cannot bootstrap sub=%s: client cert has no email "
+                    "(rfc822Name SAN)",
+                    subject.sub,
+                )
+                return _deny(retryable=False)
+            code = create_authorization_code(
+                client_id=provider.client_id,
+                redirect_uri=provider.redirect_url,
+                scope=provider.scope,
+                user_id=subject.sub,
+                email=subject.email,
+                name=subject.name,
+                nonce=None,
+            )
+            logger.info("bootstrap-redirect sub=%s", subject.sub)
             return external_auth_pb2.CheckResponse(
                 status=status_pb2.Status(code=code_pb2.PERMISSION_DENIED),
                 denied_response=external_auth_pb2.DeniedHttpResponse(
                     status=http_status_pb2.HttpStatus(
-                        code=http_status_pb2.StatusCode.Forbidden
+                        code=http_status_pb2.StatusCode.OK
                     ),
-                    body='{"error": "Unauthorized"}',
+                    headers=[
+                        HeaderValueOption(
+                            header=HeaderValue(
+                                key="Content-Type",
+                                value="text/html; charset=utf-8",
+                            ),
+                        ),
+                        # The embedded code is single-use and short-
+                        # lived: never let the browser cache or a
+                        # service worker replay a stale page.
+                        HeaderValueOption(
+                            header=HeaderValue(
+                                key="Cache-Control",
+                                value="no-store",
+                            ),
+                        ),
+                    ],
+                    body=render_bootstrap_html(
+                        redirect_path=frontend_oidc_path(provider),
+                        code=code,
+                        state=new_state(),
+                    ),
                 ),
             )
+        else:
+            incoming_bearer = _extract_bearer(headers)
+            try:
+                upstream = get_bearer(subject, incoming_bearer, _vikunja, _SESSIONS)
+            except DownstreamError as exc:
+                logger.warning("denied-federation-failure sub=%s", subject.sub)
+                return _deny(exc.retryable)
+            if upstream is not None:
+                return_headers.append(
+                    HeaderValueOption(
+                        header=HeaderValue(
+                            key="Authorization",
+                            value=f"Bearer {upstream}",
+                        ),
+                    )
+                )
+                logger.info("injected-bearer sub=%s", subject.sub)
+            else:
+                logger.info("allowed-through-client-bearer sub=%s", subject.sub)
+
+        return _ok(return_headers)
 
     def _maybe_app_oauth(self, request, path_no_query: str, subject: Subject):
         """Serve the native app's OAuth authorize/token legs, or return None if

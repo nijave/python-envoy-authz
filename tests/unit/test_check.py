@@ -36,6 +36,8 @@ def test_check_redacts_sensitive_headers_from_the_debug_log(
     request.attributes.request.http.headers["proxy-authorization"] = (
         "Basic s3cret-basic"
     )
+    request.attributes.request.http.headers["x-proxy-secret"] = "s3cret-proxy"
+    request.attributes.request.http.headers[":path"] = "/?code=s3cret-code"
     request.attributes.request.http.headers["x-request-id"] = "not-a-secret"
 
     caplog.set_level(logging.DEBUG, logger="envoy_authz.grpc_service")
@@ -52,6 +54,8 @@ def test_check_redacts_sensitive_headers_from_the_debug_log(
         assert "s3cret-bearer-value" not in message
         assert "s3cret-cookie-value" not in message
         assert "s3cret-basic" not in message
+        assert "s3cret-proxy" not in message
+        assert "s3cret-code" not in message
 
 
 @respx.mock
@@ -165,9 +169,9 @@ def test_check_denies_bootstrap_when_cert_has_no_email(
 def test_check_denies_federation_when_cert_has_no_uid(
     grpc_servicer, no_uid_client_cert_pem
 ):
-    # A trusted cert with no uid RDN passes the mTLS gate but cannot be
-    # provisioned: keying on its per-device CN would fork the user, so
-    # federation must deny rather than fall through to get_bearer.
+    # A verified leaf without a UID fails policy identity before federation:
+    # keying on its per-device CN would fork the user, so the ACL layer
+    # (not the federation fallback) must deny it with 403.
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1",
@@ -175,7 +179,7 @@ def test_check_denies_federation_when_cert_has_no_uid(
     )
     resp = grpc_servicer.servicer.Check(req, None)
     assert resp.status.code == code_pb2.PERMISSION_DENIED
-    assert resp.denied_response.status.code == http_status_pb2.StatusCode.Unauthorized
+    assert resp.denied_response.status.code == http_status_pb2.StatusCode.Forbidden
 
 
 def test_check_frontend_oidc_path_passes_through_untouched(
@@ -322,7 +326,7 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
 
     monkeypatch.setattr(grpc_service, "get_bearer", _boom)
     req = grpc_servicer.check_request(
-        host=grpc_service.FRIGATE_HOST,
+        host="frigate.apps.somemissing.info",
         path="/api/other",
         client_cert_pem=trusted_client_cert_pem,
     )
@@ -333,13 +337,10 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
     assert called["n"] == 0
 
 
-def test_unlisted_host_is_allowed_without_injection(
+def test_permitted_passthrough_app_preserves_client_bearer(
     grpc_servicer, email_client_cert_pem
 ):
-    """Federation is an ALLOWLIST. A host no provider claims must be allowed
-    through with NO Authorization header, not federated to Vikunja — otherwise
-    attaching this ext_authz to another vhost silently overwrites that client's
-    own credential with a Vikunja bearer."""
+    """A permitted app without a provider preserves the client's own token."""
     req = grpc_servicer.check_request(
         host="home-assistant.apps.somemissing.info",
         path="/api/",

@@ -1,11 +1,4 @@
-"""Lifespan wiring tests for __main__.
-
-Both tests patch out the real gRPC server (no TLS port binding). Test 1 verifies
-the gRPC server lifecycle is preserved (start/SERVING on enter,
-NOT_SERVING/stop(grace=10) on exit) with a patched load_config. Test 2 exercises
-the real load_config path (real CA store) and asserts the federator globals get
-wired + torn down.
-"""
+"""Lifespan tests for policy loading, gRPC health and optional federation."""
 
 import asyncio
 import datetime
@@ -204,7 +197,7 @@ def test_lifespan_loads_providers_and_wires_federator(monkeypatch, tmp_path):
 def test_lifespan_skips_federation_when_not_configured(monkeypatch, tmp_path):
     """Federation is opt-in. With the pre-federation env set (the shipped k8s
     manifest) startup must succeed and simply not wire the federator, rather
-    than failing validation and taking the mTLS + Frigate gate down with it."""
+    than failing validation and taking the policy-driven gate down with it."""
     from envoy_authz import grpc_service
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")

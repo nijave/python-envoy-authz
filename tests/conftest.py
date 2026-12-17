@@ -10,6 +10,7 @@ from concurrent import futures
 
 import grpc
 import pytest
+import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -359,8 +360,55 @@ def _build_crl(
 _CRL = _build_crl(_TRUSTED_CA_KEY, _TRUSTED_CA, [_REVOKED_CLIENT_CERT.serial_number])
 
 
+# Explicit host → (application, response) map the test policy is built from.
+# The context_extensions side of this map is set in check_request._build so
+# requests look like Contour-supplied ones. The real server must never infer
+# the application from a header or the host.
+TEST_APPS = {
+    "vikunja.example.com": ("vikunja", "vikunja"),
+    "frigate.apps.somemissing.info": ("frigate", "frigate_proxy"),
+    "other.example.com": ("other", "passthrough"),
+    "home.apps.somemissing.info": ("home", "passthrough"),
+    "home-assistant.apps.somemissing.info": ("ha", "passthrough"),
+    "example.somemissing.info": ("example", "passthrough"),
+}
+
+
 @pytest.fixture(scope="session")
-def ha_config() -> Config:
+def service_policy(tmp_path_factory):
+    """A startup snapshot covering every non-federated TEST_APPS entry; the
+    federated `vikunja` application is added per-test by grpc_servicer so the
+    session-scoped fixture stays federation-free."""
+    root = tmp_path_factory.mktemp("service-policy")
+    apps = {}
+    for host, (name, response) in TEST_APPS.items():
+        if response == "vikunja":
+            continue
+        rules = [
+            {
+                "id": name,
+                "effect": "permit",
+                "match": {"uid": ["nick", "email-client", "mixed-case"]},
+            }
+        ]
+        if name == "frigate":
+            rules.append(
+                {
+                    "id": "scrape",
+                    "effect": "permit",
+                    "public": True,
+                    "path": "/api/metrics",
+                }
+            )
+        apps[name] = {"host": host, "response": response, "rules": rules}
+    (root / "service.yaml").write_text(
+        yaml.safe_dump({"version": 1, "applications": apps})
+    )
+    return root
+
+
+@pytest.fixture(scope="session")
+def ha_config(service_policy) -> Config:
     from envoy_authz.config import Settings
 
     store = build_store(
@@ -368,6 +416,8 @@ def ha_config() -> Config:
         _CRL.public_bytes(serialization.Encoding.PEM).decode(),
     )
     settings = Settings(
+        policy_dir=str(service_policy),
+        frigate_proxy_host="frigate.apps.somemissing.info",
         frigate_x_proxy_secret=FRIGATE_TEST_SECRET,
         ha_ca_certificate=_pem(_TRUSTED_CA),
         ha_crl=_CRL.public_bytes(serialization.Encoding.PEM).decode(),
@@ -429,6 +479,8 @@ def check_request():
     ):
         request = external_auth_pb2.CheckRequest()
         request.attributes.request.http.host = host
+        if host in TEST_APPS:
+            request.attributes.context_extensions["application"] = TEST_APPS[host][0]
         request.attributes.request.http.path = path
         if client_cert_pem is not None:
             # Envoy URL-encodes the cert PEM in source.certificate
@@ -580,7 +632,7 @@ def op_client(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def grpc_servicer(ha_config, check_request, tmp_path):
+def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     """In-process AuthorizationService with the federator wired, plus the
     check_request builder. Does not start a real gRPC server.
 
@@ -602,7 +654,33 @@ def grpc_servicer(ha_config, check_request, tmp_path):
     seed()
     init_federator("vikunja")  # wires _vikunja + _SESSIONS module globals
 
-    servicer = AuthorizationService(ha_config)  # real Config (ha_ca_store + secret)
+    # The wired servicer gets an isolated snapshot copy with the federated
+    # `vikunja` application bound to the provider's host, while providers.yaml
+    # stays outside the policy directory. Its `vikunja` response profile is
+    # validated against the federation wiring at startup.
+    from dataclasses import replace
+
+    root = tmp_path / "policy.d"
+    root.mkdir()
+    doc = yaml.safe_load((service_policy / "service.yaml").read_text())
+    doc["applications"]["vikunja"] = {
+        "host": "vikunja.example.com",
+        "response": "vikunja",
+        "rules": [
+            {
+                "id": "tasks",
+                "effect": "permit",
+                "match": {"uid": ["nick", "email-client", "mixed-case"]},
+            }
+        ],
+    }
+    (root / "fed.yaml").write_text(yaml.safe_dump(doc))
+    settings = ha_config.settings.model_copy(
+        update={"providers_file": str(p), "policy_dir": str(root)}
+    )
+    servicer = AuthorizationService(
+        replace(ha_config, settings=settings)
+    )  # real Config (ha_ca_store + secret)
 
     yield types.SimpleNamespace(servicer=servicer, check_request=check_request)
 

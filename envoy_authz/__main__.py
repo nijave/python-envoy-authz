@@ -57,8 +57,9 @@ async def lifespan(app: FastAPI):
     shutdown.
 
     Federation is opt-in: with no IDP_ISSUER / SECRET_KEY / PROVIDERS_FILE the
-    federator is not wired and the service runs as the mTLS + Frigate gate it
-    was before, which is what keeps the pre-federation deployment working.
+    federator is not wired and startup rejects any federated response profile,
+    so the service runs policy-driven authorization with only non-federated
+    response profiles (passthrough and the Frigate proxy secret).
     """
     config = load_config()
     settings = config.settings
@@ -78,7 +79,8 @@ async def lifespan(app: FastAPI):
     else:
         logger.info(
             "Federation disabled (set IDP_ISSUER, SECRET_KEY and PROVIDERS_FILE "
-            "to enable); serving the mTLS + Frigate authorization gate only"
+            "to enable); serving policy-driven authorization with non-federated "
+            "response profiles only"
         )
 
     # 3. gRPC server lifecycle (preserved from the original lifespan).
