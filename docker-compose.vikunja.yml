@@ -12,6 +12,11 @@
 #   - ./tls/tls.{crt,key} : the gRPC/OP server's TLS cert+key (server CA = TLS_CA)
 #   - HA_CA_CERTIFICATE   : the CA PEM that signed the mTLS client certs
 #                          (export it; the federator reads it as a PEM string)
+#   - ./examples/policy.d : the ACL policy, mounted read-only at
+#                           /etc/envoy-authz/policy.d. Its rule permits UID
+#                           "alice". Your test client cert's subject USER_ID
+#                           must match (see docs/federation.md). Missing or
+#                           invalid policy stops the federator at startup.
 #   - Networking: Vikunja must resolve IDP_ISSUER to the federator's OP. Within a
 #     single compose network set IDP_ISSUER=https://federator:5001 (and ensure the
 #     OP TLS cert SAN covers that name), or add a hosts/DNS entry for idp.local.
@@ -61,6 +66,8 @@ services:
       TLS_KEY_PATH: "/var/lib/tls/tls.key"
     volumes:
       - ./envoy_authz/providers.yaml:/etc/envoy-authz/providers.yaml:ro
+      # Mandatory ACL policy (version 1 YAML files) loaded once at startup.
+      - ./examples/policy.d:/etc/envoy-authz/policy.d:ro
       # Operator-supplied TLS material (see prerequisites above):
       - ./tls/tls.crt:/var/lib/tls/tls.crt:ro
       - ./tls/tls.key:/var/lib/tls/tls.key:ro

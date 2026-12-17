@@ -18,13 +18,15 @@ __pycache__/
 # Tests and docs (not needed at runtime)
 tests/
 docs/
+examples/
+tls/
 
 # IDE
 .idea/
 .vscode/
 
 # Key material — never bake a locally generated OP signing key into the image
-# (the Dockerfile does `COPY . /app`).
+# (the Dockerfile does `COPY envoy_authz/ /app/envoy_authz/`).
 *.pem
 
 # Repo infra
