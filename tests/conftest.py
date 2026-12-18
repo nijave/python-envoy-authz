@@ -10,6 +10,7 @@ from concurrent import futures
 
 import grpc
 import pytest
+import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -359,8 +360,52 @@ def _build_crl(
 _CRL = _build_crl(_TRUSTED_CA_KEY, _TRUSTED_CA, [_REVOKED_CLIENT_CERT.serial_number])
 
 
+# Explicit host → plugin map the test policy is built from. The host alone
+# selects the plugin: built requests carry no context extension, and tests
+# that set one prove it can never override the host.
+TEST_HOSTS = {
+    "vikunja.example.com": "vikunja",
+    "frigate.apps.somemissing.info": "frigate_proxy",
+    "other.example.com": "passthrough",
+    "home.apps.somemissing.info": "passthrough",
+    "home-assistant.apps.somemissing.info": "passthrough",
+    "example.somemissing.info": "passthrough",
+}
+
+
 @pytest.fixture(scope="session")
-def ha_config() -> Config:
+def service_policy(tmp_path_factory):
+    """A startup snapshot covering every non-federated TEST_HOSTS entry; the
+    federated `vikunja` host is added per-test by grpc_servicer so the
+    session-scoped fixture stays federation-free."""
+    root = tmp_path_factory.mktemp("service-policy")
+    hosts = {}
+    for host, plugin in TEST_HOSTS.items():
+        if plugin == "vikunja":
+            continue
+        rules = [
+            {
+                "id": host.partition(".")[0],
+                "effect": "permit",
+                "match": {"uid": ["nick", "email-client", "mixed-case"]},
+            }
+        ]
+        if plugin == "frigate_proxy":
+            rules.append(
+                {
+                    "id": "scrape",
+                    "effect": "permit",
+                    "public": True,
+                    "path": "/api/metrics",
+                }
+            )
+        hosts[host] = {"plugin": plugin, "rules": rules}
+    (root / "service.yaml").write_text(yaml.safe_dump({"version": 1, "hosts": hosts}))
+    return root
+
+
+@pytest.fixture(scope="session")
+def ha_config(service_policy) -> Config:
     from envoy_authz.config import Settings
 
     store = build_store(
@@ -368,6 +413,8 @@ def ha_config() -> Config:
         _CRL.public_bytes(serialization.Encoding.PEM).decode(),
     )
     settings = Settings(
+        policy_dir=str(service_policy),
+        frigate_proxy_host="frigate.apps.somemissing.info",
         frigate_x_proxy_secret=FRIGATE_TEST_SECRET,
         ha_ca_certificate=_pem(_TRUSTED_CA),
         ha_crl=_CRL.public_bytes(serialization.Encoding.PEM).decode(),
@@ -580,18 +627,19 @@ def op_client(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def grpc_servicer(ha_config, check_request, tmp_path):
+def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     """In-process AuthorizationService with the federator wired, plus the
     check_request builder. Does not start a real gRPC server.
 
-    Tears down the `_vikunja`/`_SESSIONS` module globals afterward so the
+    Tears down the federator module globals afterward so the
     federator-unwired real-TLS integration suite keeps seeing them as None.
     """
     import types
 
     from envoy_authz.federator import providers, store
     from envoy_authz.federator.store import _reset, seed
-    from envoy_authz.grpc_service import AuthorizationService, init_federator
+    from envoy_authz.grpc_service import AuthorizationService
+    from envoy_authz.plugins.vikunja import init_federator, teardown_federator
 
     p = tmp_path / "providers.yaml"
     p.write_text(OP_PROVIDERS_YAML)
@@ -602,13 +650,35 @@ def grpc_servicer(ha_config, check_request, tmp_path):
     seed()
     init_federator("vikunja")  # wires _vikunja + _SESSIONS module globals
 
-    servicer = AuthorizationService(ha_config)  # real Config (ha_ca_store + secret)
+    # The wired servicer gets an isolated snapshot copy with the federated
+    # `vikunja` host bound to the provider's host, while providers.yaml
+    # stays outside the policy directory. Its `vikunja` plugin is validated
+    # against the federation wiring at startup.
+    from dataclasses import replace
+
+    root = tmp_path / "policy.d"
+    root.mkdir()
+    doc = yaml.safe_load((service_policy / "service.yaml").read_text())
+    doc["hosts"]["vikunja.example.com"] = {
+        "plugin": "vikunja",
+        "rules": [
+            {
+                "id": "tasks",
+                "effect": "permit",
+                "match": {"uid": ["nick", "email-client", "mixed-case"]},
+            }
+        ],
+    }
+    (root / "fed.yaml").write_text(yaml.safe_dump(doc))
+    settings = ha_config.settings.model_copy(
+        update={"providers_file": str(p), "policy_dir": str(root)}
+    )
+    servicer = AuthorizationService(
+        replace(ha_config, settings=settings)
+    )  # real Config (ha_ca_store + secret)
 
     yield types.SimpleNamespace(servicer=servicer, check_request=check_request)
 
     # Reset module globals so the unwired state is restored for other suites
-    # (the integration tests rely on _vikunja/_SESSIONS being None).
-    from envoy_authz import grpc_service as _gs
-
-    _gs._vikunja = None
-    _gs._SESSIONS = None
+    # (the integration tests rely on them being None).
+    teardown_federator()

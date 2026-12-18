@@ -39,6 +39,26 @@ spec:
       decodingStrategy: None
       metadataPolicy: None
 ---
+# Example ACL policy, mounted into the Deployment below. The service loads the
+# whole directory once at startup and denies every request without a matching
+# permit. In production, project versioned, immutable ConfigMaps instead of
+# editing a ConfigMap that serving pods already reference (see
+# docs/federation.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: example-acl
+  namespace: projectcontour
+data:
+  demo.yaml: |
+    version: 1
+    hosts:
+      demo.example.test:
+        rules:
+          - id: demo-user
+            effect: permit
+            match: {uid: [alice]}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -116,10 +136,16 @@ spec:
         volumeMounts:
           - name: certificate
             mountPath: /var/lib/tls
+          - name: acl
+            mountPath: /etc/envoy-authz/policy.d
+            readOnly: true
       volumes:
         - name: certificate
           secret:
             secretName: python-envoy-authz-tls-cert
+        - name: acl
+          configMap:
+            name: example-acl
 ---
 apiVersion: v1
 kind: Service

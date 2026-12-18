@@ -12,6 +12,9 @@ The mTLS material is operator-supplied (not the in-process test PKI, whose key
 is never exposed and whose CA is random per session). The client cert must be
 signed by the CA the federator trusts (``HA_CA_CERTIFICATE`` in the compose) and
 the server cert's CA is ``TLS_CA``.
+
+Set the UID in examples/policy.d/tasks.yaml to your client certificate's
+USER_ID. It must have one device DNS SAN under DEVICE_DOMAIN and an email SAN.
 """
 
 import os

@@ -1,13 +1,13 @@
 # mTLS → OAuth2 Federation
 
-This service is an Envoy **external authorization** (ext_authz) gRPC server that
-adds an OAuth2/OIDC **federation** layer on top of the existing mTLS + Frigate
-proxy-secret authorization.
+This guide covers the `vikunja` plugin. The [authorization
+policy](../README.md#policy) applies to every request, including requests
+with a cached bearer and OAuth callbacks.
 
 ## Topology
 
 ```
-                ┌──────────┐   mTLS (client cert)    ┌──────────────────────┐
+                ┌──────────┐   TLS + client PEM      ┌──────────────────────┐
    client ────▶ │  Envoy   │ ─────────────────────▶  │  ext_authz (this)    │
  (browser/app)  │ (L7)     │   gRPC Check            │  AuthorizationService│
                 └────┬─────┘                         └─────────┬────────────┘
@@ -23,28 +23,19 @@ proxy-secret authorization.
 code, Vikunja redeems it back at this service's `/oauth/token` to mint its own
 id/access token — the diagram drops that return call for clarity.)
 
-Envoy terminates the client mTLS certificate and forwards the verified cert PEM
-(URL-encoded) in `attributes.source.certificate`. On each `Check`:
+Envoy authenticates the client during the TLS handshake and sends its
+URL-encoded certificate in `attributes.source.certificate`. Restrict access
+to the gRPC listener to trusted proxies. The service verifies the client
+certificate, extracts its UID and device, and uses the request
+hostname to find the policy host. Cedar checks its rules against the verified
+facts and the raw path. A denial returns HTTP 403 before
+the service uses any session or creates a login response.
 
-1. The service verifies the cert against the configured HA CA (+ CRL) and
-   demands the `clientAuth` EKU.
-2. On the **Frigate path** (`host == FRIGATE_HOST`) the existing behavior holds:
-   inject `X-Proxy-Secret`. Federation does **not** run there.
-3. If a provider **claims** the request host (its `hosts` allowlist, see
-   `providers.yaml`), the service derives a stable subject from the cert, then:
-   - Vikunja's **own OIDC paths** (the frontend callback route and the backend
-     endpoint that redeems a code) pass through **untouched** — see
-     [Browser bootstrap](#browser-bootstrap-document-navigations) below.
-   - A **document navigation** (a real browser address-bar/link hit, not an
-     API/XHR call) gets the browser-bootstrap `denied_response` instead of the
-     silent ladder — see below.
-   - Everything else **federates**: it runs the `get_bearer` decision ladder,
-     and either injects `Authorization: Bearer <token>` upstream, lets the
-     client's own bearer through unchanged, or denies.
-4. Any other allowed host passes through with **no header**. Host scoping is
-   an allowlist on purpose: attaching this ext_authz to a new vhost must not
-   silently start injecting some other backend's bearer over the client's own
-   credential.
+For an authorized Vikunja request, the service derives the subject from
+the certificate. It handles native OAuth requests locally and passes the
+frontend OIDC callback and backend redemption paths through untouched.
+Browser document navigations get the bootstrap page. Other requests use
+`get_bearer` to inject a token, preserve a valid client bearer or deny.
 
 ## Browser bootstrap (document navigations)
 
@@ -177,8 +168,7 @@ OP handles a real browser page load instead):
 - `retryable=False` (terminal `4xx`) → `PERMISSION_DENIED` + HTTP **401 Unauthorized**.
 - Both carry the body `{"error": "Unauthorized"}`.
 
-> Note: the pre-existing Frigate/mTLS deny path still uses **403 Forbidden**;
-> aligning it with this 401/503 scheme is a possible future change.
+Policy denials return **403 Forbidden** before this federation step.
 
 ## The OAuth2/OIDC Provider (OP)
 
@@ -233,7 +223,8 @@ unset-or-empty is a fatal startup error. Use `${VAR:-}` to opt into empty.
 Secrets deliberately carry **no default** — a missing injection must fail
 startup rather than silently fall back to a value published in this repo.
 
-`hosts` is the allowlist of Envoy request hosts this backend federates for.
+The provider's `hosts` list restricts credential destinations. Startup fails
+if a `vikunja` policy host is missing from that list.
 
 ```yaml
 providers:
@@ -275,14 +266,13 @@ never leak in repr/logs.
 | `HTTP_PORT` | `5001` | OP HTTPS port |
 | `TLS_CERT_PATH` | `/var/lib/tls/tls.crt` | gRPC server TLS cert |
 | `TLS_KEY_PATH` | `/var/lib/tls/tls.key` | gRPC server TLS key |
+| `POLICY_DIR` | `/etc/envoy-authz/policy.d` | Read-only directory of version 1 YAML policy files loaded at startup |
+| `DEVICE_DOMAIN` | `ha.apps.somemissing.info` | Required DNS suffix after the single device label |
+| `FRIGATE_PROXY_HOST` | *(unset)* | Must equal the host of every `frigate_proxy` policy entry (credential-destination check) |
 
-**Federation is opt-in.** The service enables it only when you set all three of
-`IDP_ISSUER`, `SECRET_KEY` and `PROVIDERS_FILE`. Missing any one, the service
-logs `Federation disabled …`, mounts no OP, wires no federator, and behaves
-exactly as it did before this layer existed — the mTLS allow gate plus the
-Frigate `X-Proxy-Secret`. That keeps the existing k8s manifest (which carries
-only `FRIGATE_X_PROXY_SECRET` and `HA_CA_CERTIFICATE`) valid: it keeps
-deploying and running unchanged, with federation off until you add those vars.
+**Federation is opt-in.** Set `IDP_ISSUER`, `SECRET_KEY` and `PROVIDERS_FILE`
+together. If any is missing, the service disables the OP and accepts only
+`passthrough` and `frigate_proxy` plugin policies.
 
 `PROVIDERS_FILE` has no usable default: the shipped file lives at
 `envoy_authz/providers.yaml` inside the package, which does not match the
@@ -306,7 +296,7 @@ stack mounts it at `/etc/envoy-authz/providers.yaml`).
   an existing key with looser bits on load. The key stays unencrypted at rest,
   so anyone who can read it can mint an RS256 id_token for any `sub`. `*.pem`
   sits in both `.gitignore` and `.dockerignore`, so neither a commit nor the
-  Dockerfile's `COPY . /app` can pick up a locally generated key.
+  Dockerfile's application copy can pick up a locally generated key.
 - A cert with **no `rfc822Name` SAN** cannot provision a downstream user, so
   federation fails fast and logs that reason. `identity.parse_client_identity`
   validates and lowercases emails, so the downstream value matches the one in
@@ -320,7 +310,15 @@ stack mounts it at `/etc/envoy-authz/providers.yaml`).
 ```bash
 # Supply the mTLS CA PEM + TLS material (see docker-compose.vikunja.yml NOTE)
 docker compose -f docker-compose.vikunja.yml up -d --build
+```
 
+The stack mounts `./examples/policy.d` read-only. Set `uid: [alice]` in
+`examples/policy.d/tasks.yaml` to your test certificate's subject USER_ID
+before starting the stack. The certificate needs the clientAuth EKU, one DNS
+SAN such as `laptop.ha.apps.somemissing.info` and an email SAN. The test
+uses the `vikunja.local` authority to select that policy host.
+
+```bash
 RUN_INTEGRATION=1 TLS_CA=<server-ca.pem> \
   TLS_CLIENT_CERT=<client.crt> TLS_CLIENT_KEY=<client.key> \
   poetry run pytest tests/integration/test_integration_vikunja.py -v

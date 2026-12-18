@@ -8,8 +8,7 @@
 # rather than silently fall back to a value published in this repo.
 providers:
   vikunja:
-    # ALLOWLIST of Envoy request hosts that federate to this backend. A host
-    # matching no provider is allowed through with no header injected.
+    # Credential destinations for the vikunja plugin. Cedar controls access.
     hosts:
       - "${VIKUNJA_HOST:-vikunja.apps.somemissing.info}"
     client_id: "${VIKUNJA_CLIENT_ID:-vikunja}"

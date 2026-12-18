@@ -3,7 +3,8 @@
 from envoy.type.v3 import http_status_pb2
 from google.rpc import code_pb2
 
-from envoy_authz.grpc_service import FRIGATE_HOST
+# Test-policy host for the Frigate proxy application (matches conftest.TEST_APPS).
+FRIGATE_HOST = "frigate.apps.somemissing.info"
 
 
 def _header_value(response, key: str) -> str | None:

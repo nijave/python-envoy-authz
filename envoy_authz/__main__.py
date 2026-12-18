@@ -8,10 +8,10 @@ import uvicorn
 from fastapi import FastAPI
 from grpc_health.v1 import health, health_pb2
 
-from . import grpc_service
 from .config import Config, load_config
 from .grpc_service import register_services
 from .http_app import create_app
+from .plugins import vikunja as vikunja_plugin
 from .telemetry import (
     instrument_fastapi,
     instrument_grpc_server,
@@ -37,17 +37,8 @@ def build_grpc_server(config: Config) -> tuple[grpc.Server, health.HealthService
 
 
 def _teardown_federator() -> None:
-    """Release the federator's httpx pool + session cache, if wired.
-
-    Reads the live module globals (not import-time values) since init_federator
-    assigns them.
-    """
-    if grpc_service._vikunja is not None:
-        grpc_service._vikunja._client.close()
-        grpc_service._vikunja = None
-    if grpc_service._SESSIONS is not None:
-        grpc_service._SESSIONS.clear()
-        grpc_service._SESSIONS = None
+    """Release the federator's httpx pool + session cache, if wired."""
+    vikunja_plugin.teardown_federator()
 
 
 @contextlib.asynccontextmanager
@@ -57,8 +48,9 @@ async def lifespan(app: FastAPI):
     shutdown.
 
     Federation is opt-in: with no IDP_ISSUER / SECRET_KEY / PROVIDERS_FILE the
-    federator is not wired and the service runs as the mTLS + Frigate gate it
-    was before, which is what keeps the pre-federation deployment working.
+    federator is not wired and startup rejects any federated plugin, so the
+    service runs policy-driven authorization with only non-federated plugins
+    (passthrough and the Frigate proxy secret).
     """
     config = load_config()
     settings = config.settings
@@ -74,11 +66,12 @@ async def lifespan(app: FastAPI):
         seed()
 
         # 2. Wire the federator module globals (VikunjaClient + SessionCache).
-        grpc_service.init_federator("vikunja")
+        vikunja_plugin.init_federator("vikunja")
     else:
         logger.info(
             "Federation disabled (set IDP_ISSUER, SECRET_KEY and PROVIDERS_FILE "
-            "to enable); serving the mTLS + Frigate authorization gate only"
+            "to enable); serving policy-driven authorization with non-federated "
+            "plugins only"
         )
 
     # 3. gRPC server lifecycle (preserved from the original lifespan).

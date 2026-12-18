@@ -1,51 +1,134 @@
 # python-envoy-authz
 
-An Envoy **external authorization** (ext_authz) gRPC service for a home
-infrastructure. It does two things:
+This Envoy external authorization service checks each request against a Cedar
+policy compiled from YAML. The request hostname selects the rules.
+Envoy handles the TLS handshake and forwards any client certificate.
+The service verifies that certificate against the configured CA, clientAuth
+EKU and any configured CRL before evaluating policy.
 
-1. **mTLS + Frigate proxy secret** — verifies the client certificate against a
-   configured HA CA (+ CRL), requires the `clientAuth` EKU, and on the Frigate
-   path injects a trusted `X-Proxy-Secret` header upstream.
-2. **mTLS → OAuth2 federation** (opt-in) — for a request host claimed by a
-   configured provider, derives a stable subject from the client cert,
-   obtains/reuses an OAuth2 session with that downstream backend (Vikunja), and
-   injects `Authorization: Bearer …` upstream. It also runs a small OAuth2/OIDC
-   Provider (OP) so Vikunja can redeem the federation auth code. Any other
-   allowed host passes through with no header added.
+**Access defaults to denied.** A verified certificate alone grants nothing.
+A matching forbid overrides all permits. A missing, malformed or unknown host,
+invalid certificate or evaluation error returns HTTP 403. Only a permit can
+trigger the host's configured plugin.
 
-See **[docs/federation.md](docs/federation.md)** for the full topology, the
-`get_bearer` decision ladder, the OP endpoints, the deny policy, and the
-`providers.yaml` schema.
+Each host may select one built-in `plugin`. Omitting `plugin` defaults to
+`passthrough`. Naming it explicitly is also valid. Unknown plugin names and the
+unreleased `response` field are rejected at startup. Plugins run only after a
+Cedar permit and cannot grant access. A plugin exception fails closed as a
+denial.
 
-## Run
+| Plugin | On permit |
+| --- | --- |
+| `passthrough` (default) | Preserve the client's credentials and add no headers. |
+| `frigate_proxy` | Inject `X-Proxy-Secret` upstream. The host must match `FRIGATE_PROXY_HOST` at startup. |
+| `vikunja` | Run [OAuth2 federation](docs/federation.md), including browser and app login. Requires a configured provider bound to the host. |
+
+## Policy
+
+Mount a directory of `.yaml` or `.yml` files at `POLICY_DIR` (default
+`/etc/envoy-authz/policy.d`). The service validates the complete directory at
+startup. Missing or invalid policy stops startup. Restart to load changes.
+
+For example, these two files give a group access to one protected host
+while excluding one member's tablet.
+
+**10-groups.yaml**
+
+```yaml
+version: 1
+groups:
+  family: [alice, bob]
+```
+
+**20-notes.yaml**
+
+```yaml
+version: 1
+hosts:
+  notes.example.test:
+    rules:
+      - id: family-notes
+        effect: permit
+        match: {group: [family]}
+      - id: shared-tablet
+        effect: forbid
+        match: {uid: [alice], device: [tablet]}
+```
+
+Under `hosts`, use canonical lowercase DNS hostnames as keys. Each hostname
+is also the Cedar resource ID. Each host owns its entire rules
+list. Use `rules: []` to close a host. Duplicate keys, hosts, group names and
+rule IDs fail startup. Groups contain UIDs and can be referenced across files.
+
+Every selector in a rule must match. Any listed value within one selector
+suffices. Each supplied certificate must have exactly one subject USER_ID and
+one DNS SAN of the form `<label>.<DEVICE_DOMAIN>`. The default domain is
+`ha.apps.somemissing.info`.
+
+| Selector | Value |
+| --- | --- |
+| `uid` | Case-sensitive subject USER_ID |
+| `group` | Group containing that UID |
+| `device` | Lowercase DNS SAN label, paired with `uid` or `group` in the same rule |
+| `common_name`, `organization`, `organizational_unit` | Exact CN, O or any OU |
+| `sha256` | Lowercase hex digest of the DER leaf. Renewal changes this value. |
+
+To permit anonymous requests, use a rule such as
+`{id: scrape, effect: permit, public: true, path: /api/metrics}` without
+selectors. The exact raw path must match. A trailing slash or query string
+prevents this match. All HTTP methods qualify. Invalid supplied certificates
+still deny. Public rules cannot be used with `vikunja`.
+
+See the [policy specification](docs/superpowers/specs/2026-12-16-cedar-policy-drop-ins-design.md)
+for valid names and selector formats.
+
+## Contour and Kubernetes
+
+For a service already protected by this authorization extension, add a policy
+entry under `hosts` that matches the HTTPProxy's `spec.virtualhost.fqdn`.
+All routes on that hostname share the policy. Traces use the normalized
+hostname in `authz.host`.
+
+For a new HTTPProxy, keep TLS client validation and point its virtual host
+at the extension. The relevant fragment for the notes example is
+
+```yaml
+spec:
+  virtualhost:
+    fqdn: notes.example.test
+    authorization:
+      extensionRef: {name: python-envoy-authz, namespace: projectcontour}
+```
+
+The service looks up Envoy's `attributes.request.http.host` after normalizing
+ASCII case and removing a valid optional port. It ignores application context
+and forwarded headers. Restrict the gRPC listener to trusted Envoy callers.
+Envoy handles proof of possession of the client key and reports the request
+authority.
+
+[k8s.yaml](k8s.yaml) is an example. For production, project versioned immutable
+ConfigMaps into one read-only directory. Give each key a unique filename, make
+all sources required and retain the last revision for rollback. Validate the
+projection and protected hostnames before changing the image. Compare the
+preflight digest with the startup log on **every** replica after rollout.
 
 ```bash
 poetry install
-# Required env: FRIGATE_X_PROXY_SECRET, HA_CA_CERTIFICATE
-# Federation is OPT-IN: also set IDP_ISSUER, SECRET_KEY and PROVIDERS_FILE to
-# enable it (with any of them unset the service runs the mTLS + Frigate gate
-# only). See docs/federation.md for the full list, incl. OP_KEY_PATH.
-# Also required: TLS cert+key at TLS_CERT_PATH/TLS_KEY_PATH (the gRPC + OP HTTPS
-# servers will not start without them; defaults /var/lib/tls/tls.{crt,key}).
-poetry run python -m envoy_authz
+poetry run python -m envoy_authz.policy ./examples/policy.d
+# For the companion deployment repository
+poetry run python -m scripts.check_policy_mount /path/to/vmubtkube-a
 ```
 
-The service serves ext_authz gRPC on `GRPC_PORT` (default 5000, mTLS) and the
-OP HTTPS endpoints on `HTTP_PORT` (default 5001).
+## Run and test
 
-## Test
+Set `HA_CA_CERTIFICATE` to the client CA PEM and supply `FRIGATE_X_PROXY_SECRET`.
+Mount the policy directory and the server TLS files at `/var/lib/tls/tls.crt`
+and `/var/lib/tls/tls.key`. The service listens on gRPC port 5000 and HTTPS
+port 5001. To enable federation, set `IDP_ISSUER`, `SECRET_KEY` and
+`PROVIDERS_FILE`. See [configuration and the live Vikunja test](docs/federation.md)
+for TLS overrides and the Compose setup.
 
 ```bash
-poetry run pytest                       # unit + in-process federation tests
-poetry run pytest tests/integration -v  # real-TLS gRPC suite (+ 1 skipped live test)
+poetry run python -m envoy_authz
+poetry run pytest
 ```
-
-The live Vikunja integration test is skipped unless `RUN_INTEGRATION=1`; bring
-up the stack with `docker compose -f docker-compose.vikunja.yml up -d --build`
-(see docs/federation.md).
-
-## Configuration
-
-All configuration is environment-driven (`pydantic-settings`); secrets are
-`SecretStr`. The full variable table and the downstream-provider schema live in
-[docs/federation.md](docs/federation.md).
