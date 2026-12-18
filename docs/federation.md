@@ -27,7 +27,7 @@ Envoy authenticates the client during the TLS handshake and sends its
 URL-encoded certificate in `attributes.source.certificate`. Restrict access
 to the gRPC listener to trusted proxies. The service verifies the client
 certificate, extracts its UID and device, and uses the request
-hostname to find the application. Cedar checks its rules against the verified
+hostname to find the policy host. Cedar checks its rules against the verified
 facts and the raw path. A denial returns HTTP 403 before
 the service uses any session or creates a login response.
 
@@ -268,7 +268,7 @@ never leak in repr/logs.
 | `TLS_KEY_PATH` | `/var/lib/tls/tls.key` | gRPC server TLS key |
 | `POLICY_DIR` | `/etc/envoy-authz/policy.d` | Read-only directory of version 1 YAML policy files loaded at startup |
 | `DEVICE_DOMAIN` | `ha.apps.somemissing.info` | Required DNS suffix after the single device label |
-| `FRIGATE_PROXY_HOST` | *(unset)* | Must equal the host of every `frigate_proxy` application (credential-destination check) |
+| `FRIGATE_PROXY_HOST` | *(unset)* | Must equal the host of every `frigate_proxy` policy entry (credential-destination check) |
 
 **Federation is opt-in.** Set `IDP_ISSUER`, `SECRET_KEY` and `PROVIDERS_FILE`
 together. If any is missing, the service disables the OP and accepts only
@@ -316,7 +316,7 @@ The stack mounts `./examples/policy.d` read-only. Set `uid: [alice]` in
 `examples/policy.d/tasks.yaml` to your test certificate's subject USER_ID
 before starting the stack. The certificate needs the clientAuth EKU, one DNS
 SAN such as `laptop.ha.apps.somemissing.info` and an email SAN. The test
-uses the `vikunja.local` authority to select that application.
+uses the `vikunja.local` authority to select that policy host.
 
 ```bash
 RUN_INTEGRATION=1 TLS_CA=<server-ca.pem> \

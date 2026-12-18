@@ -17,12 +17,11 @@ def write_dir(tmp_path, files):
         )
 
 
-def app_doc(rules, *, app="app", host="app.example.test", response="passthrough"):
+def host_doc(rules, *, host="app.example.test", response="passthrough"):
     body = (
         "version: 1\n"
-        "applications:\n"
-        f"  {app}:\n"
-        f"    host: {host}\n"
+        "hosts:\n"
+        f"  {host}:\n"
         f"    response: {response}\n"
         "    rules:\n" + textwrap.indent(rules.rstrip("\n"), "      ") + "\n"
     )
@@ -42,8 +41,12 @@ def test_projection(tmp_path):
         (generation / file.name).write_bytes(file.read_bytes())
         (tmp_path / file.name).symlink_to(Path("..data") / file.name)
     bundle, digest = read_bundle(tmp_path)
-    assert set(bundle.applications) == {"paseo", "frigate", "vikunja"}
-    assert bundle.applications["frigate"].host == "frigate.example.test"
+    assert set(bundle.hosts) == {
+        "frigate.example.test",
+        "shell.example.test",
+        "tasks.example.test",
+    }
+    assert bundle.hosts["frigate.example.test"].response == "frigate_proxy"
     assert digest == read_bundle(SAMPLES)[1]
 
 
@@ -74,21 +77,59 @@ def test_empty_or_unresolved(tmp_path):
         read_bundle(tmp_path)
 
 
+def test_duplicate_host_key_in_one_file(tmp_path):
+    sample_dir(tmp_path)
+    (tmp_path / "30-dup.yaml").write_text(
+        "version: 1\n"
+        "hosts:\n"
+        "  extra.example.test:\n"
+        "    response: passthrough\n"
+        "    rules:\n"
+        "      - id: r\n"
+        "        effect: permit\n"
+        "        match: {uid: [alice]}\n"
+        "  extra.example.test:\n"
+        "    response: passthrough\n"
+        "    rules: []\n"
+    )
+    with pytest.raises(ValueError, match="30-dup.yaml.*duplicate key.*line"):
+        read_bundle(tmp_path)
+
+
 def test_nested_duplicate_key(tmp_path):
     sample_dir(tmp_path)
     (tmp_path / "30-dup.yaml").write_text(
         "version: 1\n"
-        "applications:\n"
-        "  extra:\n"
-        "    host: extra.example.test\n"
+        "hosts:\n"
+        "  extra.example.test:\n"
         "    response: passthrough\n"
-        "    host: other.example.test\n"
+        "    response: vikunja\n"
         "    rules:\n"
         "      - id: r\n"
         "        effect: permit\n"
         "        match: {uid: [alice]}\n"
     )
     with pytest.raises(ValueError, match="30-dup.yaml.*duplicate key.*line"):
+        read_bundle(tmp_path)
+
+
+def test_old_applications_shape_rejected(tmp_path):
+    """The pre-hosts v1 shape (application IDs with a host field) is not
+    accepted: version 1 was never released, so there is no fallback."""
+    write_dir(
+        tmp_path,
+        {
+            "apps.yaml": (
+                "version: 1\n"
+                "applications:\n"
+                "  app:\n"
+                "    host: app.example.test\n"
+                "    response: passthrough\n"
+                "    rules: []\n"
+            )
+        },
+    )
+    with pytest.raises(ValueError):
         read_bundle(tmp_path)
 
 
@@ -101,7 +142,7 @@ def test_nested_duplicate_key(tmp_path):
     ],
 )
 def test_explicit_null_path_rejected(tmp_path, rules):
-    write_dir(tmp_path, {"apps.yaml": app_doc(rules)})
+    write_dir(tmp_path, {"apps.yaml": host_doc(rules)})
     with pytest.raises(ValueError):
         read_bundle(tmp_path)
 
@@ -113,10 +154,15 @@ def test_explicit_null_path_rejected(tmp_path, rules):
         "version: '1'",
         "version: 1\ngroups:\n  Household: [alice]",
         "version: 1\ngroups:\n  9bad: [alice]",
-        app_doc("- id: Bad\n  effect: permit\n  match: {uid: [alice]}", app="App"),
-        app_doc("- id: -bad\n  effect: permit\n  match: {uid: [alice]}"),
-        app_doc("[]", host="app.example.test:443"),
-        app_doc("[]", host=".".join(["a" * 63] * 4)),
+        host_doc("- id: Bad\n  effect: permit\n  match: {uid: [alice]}"),
+        host_doc("- id: -bad\n  effect: permit\n  match: {uid: [alice]}"),
+        host_doc("[]", host="app.example.test:443"),
+        host_doc("[]", host=".".join(["a" * 63] * 4)),
+        host_doc("[]", host="APP.EXAMPLE.TEST"),
+        host_doc("[]", host="app..example.test"),
+        host_doc("[]", host="app.example.test."),
+        host_doc("[]", host="-app.example.test"),
+        host_doc("[]", host=""),
     ],
 )
 def test_invalid_names(tmp_path, doc):
@@ -130,7 +176,7 @@ def test_invalid_names(tmp_path, doc):
     [
         "version: 1\ngroups:\n  base: &a [alice]\n  copy: *a",
         "version: 1\ngroups:\n  base: &b [alice]\n  extra:\n    <<: *b\n    more: [bob]",
-        "version: 1\ngroups:\n  g: &c [alice]\napplications:\n  a: *c",
+        "version: 1\ngroups:\n  g: &c [alice]\nhosts:\n  a.example.test: *c",
     ],
 )
 def test_aliases_and_merges_rejected(tmp_path, doc):
@@ -163,18 +209,16 @@ def test_schema_errors_do_not_leak(tmp_path):
 @pytest.mark.parametrize(
     "extra",
     [
-        # same application redefined
+        # same host keys redefined in a second file
         APPS.decode(),
-        # different application, same host
-        app_doc(
+        # a second file reusing one host
+        host_doc(
             "- id: r\n  effect: permit\n  match: {uid: [alice]}",
-            app="twin",
             host="frigate.example.test",
         ),
-        # different application, same rule id
-        app_doc(
+        # different host, same rule id
+        host_doc(
             "- id: scrape\n  effect: permit\n  match: {uid: [alice]}",
-            app="other",
             host="other.example.test",
         ),
         # same group name in two files
@@ -200,13 +244,17 @@ def test_hidden_entries_ignored(tmp_path):
     (tmp_path / ".hidden.yaml").write_text("version: 1\nversion: 1\n")
     (tmp_path / ".hidden").write_text("garbage")
     bundle, _ = read_bundle(tmp_path)
-    assert set(bundle.applications) == {"paseo", "frigate", "vikunja"}
+    assert set(bundle.hosts) == {
+        "frigate.example.test",
+        "shell.example.test",
+        "tasks.example.test",
+    }
 
 
-def test_empty_rules_close_application(tmp_path):
-    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": app_doc("[]")})
+def test_empty_rules_close_host(tmp_path):
+    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": host_doc("[]")})
     bundle, _ = read_bundle(tmp_path)
-    assert bundle.applications["app"].rules == []
+    assert bundle.hosts["app.example.test"].rules == []
 
 
 def test_public_federation_rejected(tmp_path):
@@ -214,7 +262,7 @@ def test_public_federation_rejected(tmp_path):
         tmp_path,
         {
             "10-groups.yaml": GROUPS,
-            "apps.yaml": app_doc(
+            "apps.yaml": host_doc(
                 "- id: r\n  effect: permit\n  public: true\n  path: /api/metrics",
                 response="vikunja",
             ),
@@ -247,7 +295,7 @@ def test_public_federation_rejected(tmp_path):
     ],
 )
 def test_rule_validation(tmp_path, rules):
-    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": app_doc(rules)})
+    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": host_doc(rules)})
     with pytest.raises(ValueError):
         read_bundle(tmp_path)
 
@@ -258,9 +306,9 @@ def test_valid_rules_load(tmp_path):
         "- id: spaces\n  effect: forbid\n  match: {common_name: [Trusted Client], organizational_unit: [team one]}\n"
         "- id: device-owner-group\n  effect: permit\n  match: {device: [tablet], group: [household]}\n"
     )
-    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": app_doc(rules)})
+    write_dir(tmp_path, {"10-groups.yaml": GROUPS, "apps.yaml": host_doc(rules)})
     bundle, _ = read_bundle(tmp_path)
-    assert [r.id for r in bundle.applications["app"].rules] == [
+    assert [r.id for r in bundle.hosts["app.example.test"].rules] == [
         "exact",
         "spaces",
         "device-owner-group",

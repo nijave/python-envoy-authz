@@ -16,7 +16,7 @@ def test_no_builtin_metrics_exception(
     """Removing the public `scrape` rule must close anonymous metrics access
     with no code change — the old hardcoded Frigate host/path branch is gone."""
     doc = yaml.safe_load((service_policy / "service.yaml").read_text())
-    doc["applications"]["frigate"]["rules"].pop()
+    doc["hosts"]["frigate.apps.somemissing.info"]["rules"].pop()
     (tmp_path / "local.yaml").write_text(yaml.safe_dump(doc))
     settings = ha_config.settings.model_copy(update={"policy_dir": str(tmp_path)})
     service = AuthorizationService(replace(ha_config, settings=settings))
@@ -122,7 +122,7 @@ def test_device_denied_before_federation(
     paths, and the denial carries no credential."""
     root = tmp_path / "policy.d"
     doc = yaml.safe_load((root / "fed.yaml").read_text())
-    doc["applications"]["vikunja"]["rules"].append(
+    doc["hosts"]["vikunja.example.com"]["rules"].append(
         {
             "id": "tablet",
             "effect": "forbid",
@@ -170,10 +170,10 @@ def test_invalid_cert_on_public_path_denied(ha_config, check_request):
 
 
 def test_invalid_bundle_prevents_registration(ha_config, tmp_path):
-    """A snapshot without applications must fail startup, not serve an empty
+    """A snapshot without hosts must fail startup, not serve an empty
     policy that denies everything silently."""
     settings = ha_config.settings.model_copy(update={"policy_dir": str(tmp_path)})
-    with pytest.raises(ValueError, match="no applications"):
+    with pytest.raises(ValueError, match="no hosts"):
         AuthorizationService(replace(ha_config, settings=settings))
 
 
@@ -195,9 +195,11 @@ def test_unbound_proxy_credential_destination_rejected(ha_config):
 
 
 def test_unbound_federation_destination_rejected(grpc_servicer, tmp_path):
+    """The `vikunja` host key must be bound to the provider's host at startup;
+    moving the response to an unbound hostname fails registration."""
     policy = tmp_path / "policy.d" / "fed.yaml"
     doc = yaml.safe_load(policy.read_text())
-    doc["applications"]["vikunja"]["host"] = "unbound.example.com"
+    doc["hosts"]["unbound.example.com"] = doc["hosts"].pop("vikunja.example.com")
     policy.write_text(yaml.safe_dump(doc))
     with pytest.raises(ValueError, match="unbound federation destination"):
         AuthorizationService(grpc_servicer.servicer._config)

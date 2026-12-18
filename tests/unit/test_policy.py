@@ -11,6 +11,10 @@ from envoy_authz.policy_files import Rule
 
 SAMPLES = Path(__file__).parents[1] / "fixtures/policy.d"
 
+FRIGATE = "frigate.example.test"
+SHELL = "shell.example.test"
+TASKS = "tasks.example.test"
+
 
 def facts(user="alice", device="desktop", fingerprint="b" * 64):
     return {
@@ -28,38 +32,35 @@ def engine():
     return Engine(SAMPLES)
 
 
-def decide(eng, app, who, path="/"):
-    """Decide via the app's registered host — the host is the only selector."""
-    return eng.decide(eng.apps[app].host, path, who).response
+def decide(eng, host, who, path="/"):
+    """Decide for one policy host — the hostname is the only selector."""
+    return eng.decide(host, path, who)
 
 
-def test_uid_device_and_certificate_grants_are_scoped_to_the_bound_application(engine):
-    granted = engine.decide(engine.apps["frigate"].host, "/", facts("bob"))
-    assert (granted.name, granted.response) == ("frigate", "frigate_proxy")
-    assert decide(engine, "frigate", facts("bob", "tablet")) == "frigate_proxy"
-    assert decide(engine, "paseo", facts()) == "passthrough"
-    assert decide(engine, "paseo", facts("bob")) is None
-    assert decide(engine, "paseo", dict(facts(), organization=[])) is None
-    assert decide(engine, "vikunja", facts()) == "vikunja"
-    assert decide(engine, "frigate", None, "/api/metrics") == "frigate_proxy"
+def test_uid_device_and_certificate_grants_are_scoped_to_the_bound_host(engine):
+    assert decide(engine, FRIGATE, facts("bob")) == "frigate_proxy"
+    assert decide(engine, FRIGATE, facts("bob", "tablet")) == "frigate_proxy"
+    assert decide(engine, SHELL, facts()) == "passthrough"
+    assert decide(engine, SHELL, facts("bob")) is None
+    assert decide(engine, SHELL, dict(facts(), organization=[])) is None
+    assert decide(engine, TASKS, facts()) == "vikunja"
+    assert decide(engine, FRIGATE, None, "/api/metrics") == "frigate_proxy"
     for path in ("/", "/api/metrics/", "/api/metrics?x=1"):
-        assert decide(engine, "frigate", None, path) is None
-    assert engine.decide("unknown.example.test", "/", facts()) == ("", None)
-    assert engine.decide("bad host", "/", facts()) == ("", None)
-    # The host alone selects the application and its internal name is kept.
-    assert engine.decide("shell.example.test", "/", facts()).name == "paseo"
+        assert decide(engine, FRIGATE, None, path) is None
+    assert engine.decide("unknown.example.test", "/", facts()) is None
+    assert engine.decide("bad host", "/", facts()) is None
 
 
 @pytest.mark.parametrize(
-    "app,who",
+    "host,who",
     [
-        ("frigate", facts("alice", "tablet")),
-        ("vikunja", facts(fingerprint="a" * 64)),
+        (FRIGATE, facts("alice", "tablet")),
+        (TASKS, facts(fingerprint="a" * 64)),
     ],
     ids=["device-forbid", "fingerprint-forbid"],
 )
-def test_matching_forbid_wins(engine, app, who):
-    assert decide(engine, app, who) is None
+def test_matching_forbid_wins(engine, host, who):
+    assert decide(engine, host, who) is None
 
 
 @pytest.mark.parametrize(
@@ -90,11 +91,11 @@ def test_matching_forbid_wins(engine, app, who):
     ],
 )
 def test_authority_host_and_port(engine, host, expected):
-    assert engine.decide(host, "/", facts()).response == expected
+    assert engine.decide(host, "/", facts()) == expected
 
 
-def build(tmp_path, apps, groups=None):
-    doc = {"version": 1, "applications": apps}
+def build(tmp_path, hosts, groups=None):
+    doc = {"version": 1, "hosts": hosts}
     if groups:
         doc["groups"] = groups
     (tmp_path / "custom.yaml").write_text(yaml.safe_dump(doc))
@@ -108,19 +109,15 @@ def test_anonymous_cannot_inherit(tmp_path, match):
     engine = build(
         tmp_path,
         {
-            "app": {
-                "host": "app.example.test",
+            "app.example.test": {
                 "response": "passthrough",
                 "rules": [{"id": "anon", "effect": "permit", "match": match}],
             }
         },
         {"ghost": ["anonymous"]},
     )
-    assert engine.decide("app.example.test", "/", None) == ("app", None)
-    assert (
-        engine.decide("app.example.test", "/", facts("anonymous")).response
-        == "passthrough"
-    )
+    assert engine.decide("app.example.test", "/", None) is None
+    assert engine.decide("app.example.test", "/", facts("anonymous")) == "passthrough"
 
 
 def test_move_public_rule_without_code_change(tmp_path):
@@ -128,20 +125,14 @@ def test_move_public_rule_without_code_change(tmp_path):
         (tmp_path / file.name).write_bytes(file.read_bytes())
     target = tmp_path / "20-apps.yaml"
     doc = yaml.safe_load(target.read_text())
-    apps = doc["applications"]
-    apps["paseo"]["rules"].append(apps["frigate"]["rules"].pop(0))
-    apps["frigate"]["rules"].reverse()
+    hosts = doc["hosts"]
+    hosts[SHELL]["rules"].append(hosts[FRIGATE]["rules"].pop(0))
+    hosts[FRIGATE]["rules"].reverse()
     target.write_text(yaml.safe_dump(doc))
     engine = Engine(tmp_path)
-    assert engine.decide("frigate.example.test", "/api/metrics", None).response is None
-    assert engine.decide("shell.example.test", "/api/metrics", None) == (
-        "paseo",
-        "passthrough",
-    )
-    assert (
-        engine.decide("frigate.example.test", "/", facts(device="tablet")).response
-        is None
-    )
+    assert decide(engine, FRIGATE, None, "/api/metrics") is None
+    assert decide(engine, SHELL, None, "/api/metrics") == "passthrough"
+    assert decide(engine, FRIGATE, facts(device="tablet")) is None
 
 
 @pytest.mark.parametrize(
@@ -164,7 +155,7 @@ def test_evaluator_exception(monkeypatch, engine):
         raise RuntimeError("evaluator crashed")
 
     monkeypatch.setattr("envoy_authz.policy.is_authorized", crash)
-    assert decide(engine, "frigate", facts()) is None
+    assert decide(engine, FRIGATE, facts()) is None
 
 
 def test_diagnostics_veto_allow(monkeypatch, engine):
@@ -172,43 +163,41 @@ def test_diagnostics_veto_allow(monkeypatch, engine):
         allowed=True, diagnostics=SimpleNamespace(errors=["bad expression"])
     )
     monkeypatch.setattr("envoy_authz.policy.is_authorized", lambda *args: result)
-    assert decide(engine, "paseo", facts()) is None
+    assert decide(engine, SHELL, facts()) is None
 
 
 def test_compose_policy():
     engine = Engine(Path(__file__).parents[2] / "examples/policy.d")
-    assert engine.decide("vikunja.local", "/", facts()).response == "vikunja"
-    assert engine.decide("vikunja.local", "/", None).response is None
+    assert engine.decide("vikunja.local", "/", facts()) == "vikunja"
+    assert engine.decide("vikunja.local", "/", None) is None
 
 
 def test_invalid_facts_cannot_become_anonymous_on_public_route(engine):
-    assert decide(engine, "frigate", {}, "/api/metrics") is None
+    assert decide(engine, FRIGATE, {}, "/api/metrics") is None
 
 
 def test_verified_forbid_overrides_public_permit(engine):
-    assert decide(engine, "frigate", facts(device="tablet"), "/api/metrics") is None
+    assert decide(engine, FRIGATE, facts(device="tablet"), "/api/metrics") is None
 
 
 def test_empty_rules_compile_to_default_deny(tmp_path):
     engine = build(
         tmp_path,
         {
-            "closed": {
-                "host": "app.example.test",
+            "app.example.test": {
                 "response": "passthrough",
                 "rules": [],
             }
         },
     )
-    assert decide(engine, "closed", facts()) is None
+    assert decide(engine, "app.example.test", facts()) is None
 
 
 def test_selector_alternatives_and_multiple_ous(tmp_path):
     engine = build(
         tmp_path,
         {
-            "demo": {
-                "host": "app.example.test",
+            "app.example.test": {
                 "response": "passthrough",
                 "rules": [
                     {
@@ -224,7 +213,11 @@ def test_selector_alternatives_and_multiple_ous(tmp_path):
         },
     )
     assert (
-        decide(engine, "demo", dict(facts(), organizational_unit=["lab", "admin"]))
+        decide(
+            engine,
+            "app.example.test",
+            dict(facts(), organizational_unit=["lab", "admin"]),
+        )
         == "passthrough"
     )
-    assert decide(engine, "demo", facts()) is None
+    assert decide(engine, "app.example.test", facts()) is None

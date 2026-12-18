@@ -7,7 +7,7 @@ Status: Proposed for review
 ## Decision
 
 Every request that passes through this Envoy `ext_authz` service needs an explicit
-Cedar permit for the application selected by hostname. Administrators write
+Cedar permit for the policy host selected by hostname. Administrators write
 versioned YAML files in `/etc/envoy-authz/policy.d`. The service loads them
 once at startup and evaluates them in process. A matching forbid wins over
 every permit, regardless of file or rule order.
@@ -28,8 +28,8 @@ separates three responsibilities.
 | Responsibility | Inputs | Result |
 |---|---|---|
 | Authentication | The leaf certificate Envoy observed, the configured CA, clientAuth EKU and any configured CRL | Verified facts, no certificate, or a failure |
-| Authorization | HTTP authority and raw path, verified facts and policy snapshot | Deny, or permit for one application |
-| Response | The permitted application's response profile and existing backend configuration | Passthrough, Frigate header injection or Vikunja protocol handling |
+| Authorization | HTTP authority and raw path, verified facts and policy snapshot | Deny, or permit for one policy host |
+| Response | The permitted host's response profile and existing backend configuration | Passthrough, Frigate header injection or Vikunja protocol handling |
 
 Only the middle step can grant access. A failure at any step can stop the
 request. No credential, cached session, OAuth callback or unclaimed provider
@@ -43,7 +43,7 @@ matcher to combine user, device and fingerprint identities. Native Cedar
 lets authors express more conditions, at the cost of exposing a second
 language inside YAML. Version 1 uses a small set of typed selectors and
 compiles them to Cedar. This keeps the review surface small and gives every
-application the same precedence and error semantics. The cost is a compiler
+policy host the same precedence and error semantics. The cost is a compiler
 to maintain and a native Python dependency to test in the deployment image.
 
 ## Policy authoring
@@ -62,9 +62,8 @@ groups:
 
 ```yaml
 version: 1
-applications:
-  frigate:
-    host: cameras.example.test
+hosts:
+  cameras.example.test:
     response: frigate_proxy
     rules:
       - id: metrics
@@ -83,9 +82,8 @@ applications:
 
 ```yaml
 version: 1
-applications:
-  paseo:
-    host: shell.example.test
+hosts:
+  shell.example.test:
     response: passthrough
     rules:
       - id: managed-desktop
@@ -109,15 +107,16 @@ Put conditions that must hold together in **one rule**.
 ### Version 1 contract
 
 - Each file contains one YAML mapping with integer `version: 1` and at least
-  one group or application. Groups map names to nonempty lists of UIDs.
+  one group or policy host. Groups map names to nonempty lists of UIDs.
   Membership is direct. A group may be referenced across files.
-- Each application has one lowercase DNS `host`, a required `response` and
-  its complete `rules` list. An empty list closes the application. Omitting
-  the list is an error. A second file cannot extend or replace that application.
-  Keeping permits and forbids together prevents a missing deny file from
-  silently widening an application's grants.
-- Application names, group names and rule IDs use `[a-z][a-z0-9_-]{0,62}`.
-  Application names, hosts, group names and rule IDs must each be unique
+- The top-level `hosts` mapping keys are canonical lowercase DNS hostnames,
+  stored once and used for lookup and as the Cedar resource ID. Each host has
+  a required `response` and its complete `rules` list. An empty list closes
+  the host. Omitting the list is an error. A second file cannot extend or
+  replace that host. Keeping permits and forbids together prevents a missing
+  deny file from silently widening a host's grants.
+- Group names and rule IDs use `[a-z][a-z0-9_-]{0,62}`.
+  Hosts, group names and rule IDs must each be unique
   within their respective namespace across the snapshot.
 - Each rule has an `id` and an `effect` of `permit` or `forbid`. An authenticated
   rule requires a nonempty `match`. Each selector takes a nonempty list of
@@ -174,11 +173,12 @@ produces an anonymous request.
 
 ## Request and response flow
 
-The policy maps each HTTPProxy FQDN to one application. Existing proxies
-using this extension need no changes. All routes on a host share its policy.
-The application name is an internal Cedar resource ID and telemetry label.
+The policy maps each HTTPProxy FQDN to one entry in the top-level `hosts`
+mapping. Existing proxies using this extension need no changes. All routes on
+a host share its policy. The hostname is the Cedar resource ID and the
+telemetry identity; the raw authority is not recorded a second time.
 
-1. Read only `attributes.request.http.host` for application selection.
+1. Read only `attributes.request.http.host` for host selection.
    Normalize ASCII DNS case and remove an optional decimal port in 1–65535.
    Look up the hostname in the index of unique policy hosts built at startup.
    Missing, unknown or malformed authorities deny. Ignore context extensions,
@@ -187,11 +187,11 @@ The application name is an internal Cedar resource ID and telemetry label.
    set `verified` to false and every identity set to empty. This includes group
    membership even if someone creates a user called `anonymous`.
 3. Evaluate one Cedar request with the UID or anonymous principal, action
-   `access`, application resource and context containing verified state, host,
-   raw path and fact sets. The compiler adds the resource and host checks
-   to every rule and a verified check to every authenticated rule. Rule IDs
-   identify the generated policies. Validate generated policy against the
-   service-owned Cedar schema before accepting the snapshot.
+   `access`, hostname resource and context containing verified state, raw
+   path and fact sets. The compiler adds the resource check to every rule and
+   a verified check to every authenticated rule. Rule IDs identify the
+   generated policies. Validate generated policy against the service-owned
+   Cedar schema before accepting the snapshot.
 4. Return gRPC `PERMISSION_DENIED` and HTTP 403 for no matching permit, any
    matching forbid, a Cedar exception or any evaluation diagnostic error,
    even if the evaluator also returned allow. Include no upstream credentials.
@@ -200,11 +200,11 @@ The application name is an internal Cedar resource ID and telemetry label.
 
 | Profile | Behavior after allow | Required startup check |
 |---|---|---|
-| `passthrough` | Preserve the client's credentials and add no authorization headers. | Explicitly selected by the application. |
+| `passthrough` | Preserve the client's credentials and add no authorization headers. | Explicitly selected by the policy host. |
 | `frigate_proxy` | Inject the existing `X-Proxy-Secret`, including on allowed public metrics. | Host must equal the independently configured `FRIGATE_PROXY_HOST`. |
 | `vikunja` | Run the existing OAuth, browser bootstrap, callback and bearer logic. Preserve downstream 401 and 503 handling. | Federation is initialized and its provider claims this host. |
 
-The application ID does not select a secret by name. Credentials remain in
+The hostname does not select a secret by name. Credentials remain in
 the existing secret configuration. Host checks that protect a credential
 destination can reject configuration but cannot permit a request. Path
 checks for the OAuth protocol run only inside the authorized handler.
@@ -221,7 +221,7 @@ Order is for repeatability only.
 Reject unreadable or unexpected visible entries, duplicate YAML keys,
 aliases, merges, multiple documents, unknown fields, invalid values,
 duplicate definitions, unresolved groups, invalid response bindings and
-snapshots without applications. A startup error prevents the new process
+snapshots without hosts. A startup error prevents the new process
 from serving. No partial load, live file watcher or request-time file I/O.
 The gRPC workers share one immutable compiled snapshot.
 
@@ -262,8 +262,8 @@ Treat edits to policy, HTTPProxy bindings and the Deployment as equally
 privileged changes.
 
 Log a stable digest of sorted filenames and file contents with the known
-application IDs at startup. The local validator returns the same digest.
-Record the access result, known application ID and whether access was
+policy hosts at startup. The local validator returns the same digest.
+Record the access result, the normalized hostname and whether access was
 anonymous in the existing Check span. Keep those fields separate from the
 subsequent federation outcome. Never log certificate bodies, tokens,
 proxy secrets or full request context for policy debugging.
@@ -274,7 +274,7 @@ proxy secrets or full request context for policy debugging.
    Home Assistant, Frigate, Vikunja, Paseo, Papra, SnappyMail and Selfoss.
    Verify the protected hostnames again before deployment, including
    Papra's separate Argo application.
-2. Review real grants per application with the owner. Include clients with
+2. Review real grants per policy host with the owner. Include clients with
    older certificate formats and verify what each upstream grants after
    admission. The current Frigate proxy sets admin identity headers.
    The synthetic examples above confer no production permissions.
@@ -305,12 +305,12 @@ depending on revocation. Changing CRL availability semantics is out of scope.
 |---|---|
 | Two devices share a UID. Reissue one with a new key. | UID grants survive renewal, device restrictions stay scoped, and a fingerprint rule matches only the selected issuance. |
 | The same request matches a group permit and a device forbid. Reverse the rules. | Both orders deny. A different owner with the same device label is unaffected. |
-| Remove the public rule, then move it to another eligible test app. | Only the configured application and exact path admit anonymous requests. Allowed Frigate metrics still receive the secret. |
+| Remove the public rule, then move it to another eligible test host. | Only the configured host and exact path admit anonymous requests. Allowed Frigate metrics still receive the secret. |
 | Supply an invalid leaf, a missing UID, an ambiguous DNS SAN or an unknown host. | No access or credential injection. Missing TLS credentials may fail at the handshake on mandatory-mTLS proxies. |
-| Omit the application context or supply a conflicting context and header. | Only the normalized hostname selects the application. Unknown hosts deny even with a known application name. |
+| Omit the application context or supply a conflicting context and header. | Only the normalized hostname selects the policy host. Unknown hosts deny even with a known application name. |
 | Send an authorized user's cached bearer from an excluded device to the API, bootstrap and OAuth paths. | All deny before any federation work. Allowed clients retain the existing flows. |
 | Change a policy file, break a projected key, duplicate a destination or return an evaluation error. | A valid revision gets a new digest. Bad projections fail preflight, invalid snapshots fail startup and evaluation errors deny. |
-| Configure a new passthrough app and grant one user access. | Only the reviewed policy and HTTPProxy configuration change. No Python host or path branch is added. |
+| Configure a new passthrough host and grant one user access. | Only the reviewed policy and HTTPProxy configuration change. No Python host or path branch is added. |
 
 The companion implementation plan is `docs/superpowers/plans/2026-12-16-cedar-policy-drop-ins.md`.
 The access matrix is a deployment decision. This design does not authorize

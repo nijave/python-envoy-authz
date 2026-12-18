@@ -172,11 +172,11 @@ def _protected_hosts(root: Path) -> set[str]:
 
 
 def check(root: Path) -> str:
-    """Run the full preflight and return the digest and sorted application IDs."""
+    """Run the full preflight and return the digest and sorted policy hosts."""
     root = Path(root)
     engine, env = _projected_engine(root)
     hosts = _protected_hosts(root)
-    policy_hosts = {app.host for app in engine.apps.values()}
+    policy_hosts = set(engine.hosts)
     missing = sorted(policy_hosts - hosts)
     extra = sorted(hosts - policy_hosts)
     _require(not missing, f"no HTTPProxy for policy hosts {missing}")
@@ -186,14 +186,14 @@ def check(root: Path) -> str:
         ("vikunja", "VIKUNJA_HOST"),
     ):
         destinations = [
-            app.host for app in engine.apps.values() if app.response == profile
+            host for host, entry in engine.hosts.items() if entry.response == profile
         ]
         expected = [env[variable]] if env.get(variable) else []
         _require(
             destinations == expected,
             f"credential destination for {profile} must match {variable}",
         )
-    return f"{engine.digest} {' '.join(sorted(engine.apps))}".strip()
+    return f"{engine.digest} {' '.join(sorted(engine.hosts))}".strip()
 
 
 def main(argv: list[str] | None = None) -> None:

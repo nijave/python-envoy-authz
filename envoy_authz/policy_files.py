@@ -65,8 +65,10 @@ def valid_host(host: str) -> bool:
     return len(host) <= 253 and all(LABEL.fullmatch(s) for s in host.split("."))
 
 
-class Application(Strict):
-    host: str
+class Host(Strict):
+    """One protected hostname: stored once, used for lookup and as the
+    Cedar `Host` resource ID."""
+
     response: Literal["passthrough", "frigate_proxy", "vikunja"]
     rules: list[Rule]
 
@@ -74,7 +76,8 @@ class Application(Strict):
 class Document(Strict):
     version: int = Field(ge=1, le=1)
     groups: dict[Name, Values] = Field(default_factory=dict)
-    applications: dict[Name, Application] = Field(default_factory=dict)
+    # Keys are canonical lowercase DNS hostnames, validated by read_bundle.
+    hosts: dict[str, Host] = Field(default_factory=dict)
 
 
 class Loader(yaml.SafeLoader):
@@ -146,30 +149,32 @@ def read_bundle(root: Path) -> tuple[Document, str]:
         raw = file.read_bytes()
         digest.update(file.name.encode() + b"\0" + hashlib.sha256(raw).digest())
         doc = _parse(raw, file.name)
-        if not doc.groups and not doc.applications:
+        if not doc.groups and not doc.hosts:
             raise ValueError(f"empty policy file {file.name}")
         for target, source in [
             (merged.groups, doc.groups),
-            (merged.applications, doc.applications),
+            (merged.hosts, doc.hosts),
         ]:
             if target.keys() & source.keys():
                 raise ValueError(f"duplicate definition in {file.name}")
             target.update(source)
-    if not merged.applications:
-        raise ValueError("no applications")
+    if not merged.hosts:
+        raise ValueError("no hosts")
     if any(not UID.fullmatch(u) for users in merged.groups.values() for u in users):
         raise ValueError("invalid group member")
-    hosts, ids = set(), set()
-    for app in merged.applications.values():
-        if app.host in hosts or not valid_host(app.host):
-            raise ValueError("duplicate or invalid host")
-        hosts.add(app.host)
-        for rule in app.rules:
+    ids = set()
+    for host, entry in merged.hosts.items():
+        # Duplicate host keys are impossible here: the loader rejects duplicate
+        # YAML keys within one file and the merge above rejects cross-file
+        # repeats, so only the canonical hostname shape needs checking.
+        if not valid_host(host):
+            raise ValueError("invalid host")
+        for rule in entry.rules:
             if rule.id in ids:
                 raise ValueError(f"duplicate rule id {rule.id}")
             if set(rule.match.get("group", [])) - merged.groups.keys():
                 raise ValueError(f"unknown group in {rule.id}")
-            if rule.public and app.response == "vikunja":
+            if rule.public and entry.response == "vikunja":
                 raise ValueError(f"federation requires authentication in {rule.id}")
             ids.add(rule.id)
     return merged, digest.hexdigest()

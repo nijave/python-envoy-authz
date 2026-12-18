@@ -27,7 +27,7 @@ from .federator.session import CachedSession, SessionCache, get_bearer
 from .federator.store import create_authorization_code
 from .federator.subject import MissingUidError, Subject, derive_subject
 from .federator.vikunja import DownstreamError, VikunjaClient, callback_path
-from .policy import Decision, Engine
+from .policy import Engine, normalized_host
 from .policy_facts import certificate_facts
 
 logger = logging.getLogger(__name__)
@@ -113,24 +113,21 @@ def _record_span(
     allowed: bool,
     host: str,
     path: str,
-    application: str,
     public_access: bool,
     client_cert: x509.Certificate | None,
 ) -> None:
     """Annotate the current span with the authz decision (best-effort).
 
-    A tracing failure must never affect the decision, so everything here is
-    wrapped and swallowed. When telemetry is disabled or the span is sampled
-    out, it returns early since the span is not recording.
+    A tracing failure must never affect the decision. Return early when
+    telemetry is disabled or the span is sampled out.
     """
     span = trace.get_current_span()
     if not span.is_recording():
         return
     try:
         span.set_attribute("authz.allowed", allowed)
-        span.set_attribute("authz.host", host)
+        span.set_attribute("authz.host", normalized_host(host) or "")
         span.set_attribute("authz.path", path)
-        span.set_attribute("authz.application", application)
         span.set_attribute("authz.public_access", public_access)
         if client_cert is not None:
             identity = parse_client_identity(client_cert).model_dump(exclude_none=True)
@@ -176,24 +173,24 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
         self._policy = Engine(Path(config.settings.policy_dir))
         # Host checks below only limit where a credential may be dispatched.
         # They can reject configuration; they can never permit a request.
-        for app in self._policy.apps.values():
+        for host, entry in self._policy.hosts.items():
             if (
-                app.response == "frigate_proxy"
-                and app.host != config.settings.frigate_proxy_host
+                entry.response == "frigate_proxy"
+                and host != config.settings.frigate_proxy_host
             ):
                 raise ValueError("unbound proxy credential destination")
-            if app.response == "vikunja" and (
+            if entry.response == "vikunja" and (
                 not config.settings.federation()
                 or _vikunja is None
                 or _SESSIONS is None
                 or get_provider("vikunja") is None
-                or provider_for_host(app.host) is not get_provider("vikunja")
+                or provider_for_host(host) is not get_provider("vikunja")
             ):
                 raise ValueError("unbound federation destination")
         logger.info(
-            "Loaded policy digest=%s apps=%s",
+            "Loaded policy digest=%s hosts=%s",
             self._policy.digest,
-            sorted(self._policy.apps),
+            sorted(self._policy.hosts),
         )
 
     def Check(self, request, context):
@@ -234,7 +231,7 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
 
         # Only an absent certificate can be anonymous, even for public rules.
         http = request.attributes.request.http
-        decision = Decision()
+        response = None
         if not raw_certificate or client_cert is not None:
             try:
                 facts = (
@@ -245,13 +242,11 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             except ValueError:
                 logger.warning("Rejected invalid certificate identity", exc_info=True)
             else:
-                decision = self._policy.decide(http.host, path, facts)
-        response = decision.response
+                response = self._policy.decide(http.host, path, facts)
         _record_span(
             allowed=response is not None,
             host=http.host,
             path=log_path,
-            application=decision.name,
             public_access=response is not None and client_cert is None,
             client_cert=client_cert,
         )

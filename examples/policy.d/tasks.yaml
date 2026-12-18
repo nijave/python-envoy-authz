@@ -6,9 +6,8 @@
 # 0.9.2342.19200300.100.1.1). Set it to your test certificate's UID.
 # The certificate must also contain one DNS SAN under DEVICE_DOMAIN.
 version: 1
-applications:
-  vikunja:
-    host: vikunja.local
+hosts:
+  vikunja.local:
     response: vikunja
     rules:
       - id: local-user

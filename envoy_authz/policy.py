@@ -5,12 +5,11 @@ import logging
 import re
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple
 
 from cedarpy import PolicySet, is_authorized, validate_policies
 
 from .policy_facts import FIELDS
-from .policy_files import Application, Rule, read_bundle, valid_host
+from .policy_files import Rule, read_bundle, valid_host
 
 LOG = logging.getLogger(__name__)
 
@@ -20,19 +19,33 @@ AUTHORITY = re.compile(r"([a-zA-Z0-9.-]+)(?::(0|[1-9][0-9]{0,4}))?")
 SCHEMA = (
     """
 entity User;
-entity App;
+entity Host;
 action "access" appliesTo {
-    principal: [User], resource: [App],
-    context: {verified: Bool, host: String, path: String,
+    principal: [User], resource: [Host],
+    context: {verified: Bool, path: String,
 """
     + ", ".join(f"{field}: Set<String>" for field in FIELDS)
     + "}};"
 )
 
 
-def _compile_rule(name: str, app: Application, rule: Rule) -> str:
+def normalized_host(host: object) -> str | None:
+    """Return the lowercase hostname of a valid HTTP authority."""
+    authority = AUTHORITY.fullmatch(host) if isinstance(host, str) else None
+    if authority is None:
+        return None
+    hostname = authority[1].lower()
+    if not valid_host(hostname):
+        return None
+    port = authority[2]
+    if port and not 1 <= int(port) <= 65535:
+        return None
+    return hostname
+
+
+def _compile_rule(host: str, rule: Rule) -> str:
     """Emit one Cedar policy from validated fields and literals only."""
-    clauses = [f"context.host == {json.dumps(app.host)}"]
+    clauses = []
     if not rule.public:
         clauses.append("context.verified")
     if rule.path is not None:
@@ -41,15 +54,8 @@ def _compile_rule(name: str, app: Application, rule: Rule) -> str:
         clauses.append(f"context.{field}.containsAny({json.dumps(values)})")
     return (
         f'@id("{rule.id}") {rule.effect}(principal, action == Action::"access", '
-        f'resource == App::"{name}") when {{ ' + " && ".join(clauses) + " };"
+        f"resource == Host::{json.dumps(host)}) when {{ " + " && ".join(clauses) + " };"
     )
-
-
-class Decision(NamedTuple):
-    """Host-selected application: `response` is None when policy denies."""
-
-    name: str = ""
-    response: str | None = None
 
 
 class Engine:
@@ -57,39 +63,30 @@ class Engine:
 
     def __init__(self, directory: Path):
         bundle, self.digest = read_bundle(directory)
-        self.apps = MappingProxyType(bundle.applications)
+        self.hosts = MappingProxyType(bundle.hosts)
         self._groups = {
             name: frozenset(members) for name, members in bundle.groups.items()
         }
         source = "\n".join(
-            _compile_rule(name, app, rule)
-            for name, app in self.apps.items()
-            for rule in app.rules
+            _compile_rule(host, rule)
+            for host, entry in self.hosts.items()
+            for rule in entry.rules
         )
         checked = validate_policies(source, SCHEMA)
         if not checked.validation_passed:
             raise ValueError([str(e) for e in checked.errors])
         self.policies = PolicySet.from_str(source)
-        # read_bundle guarantees unique, lowercase policy hosts.
-        self._by_host = {app.host: (name, app) for name, app in self.apps.items()}
 
     def decide(
         self, host: str, path: str, facts: dict[str, list[str]] | None
-    ) -> Decision:
+    ) -> str | None:
         """Select by normalized hostname. Only a permit carries a response."""
-        authority = AUTHORITY.fullmatch(host) if isinstance(host, str) else None
-        if authority is None:
-            return Decision()
-        hostname = authority[1].lower()
-        if not valid_host(hostname):
-            return Decision()
-        port = authority[2]
-        if port and not 1 <= int(port) <= 65535:
-            return Decision()
-        match = self._by_host.get(hostname)
-        if match is None:
-            return Decision()
-        name, app = match
+        hostname = normalized_host(host)
+        if hostname is None:
+            return None
+        entry = self.hosts.get(hostname)
+        if entry is None:
+            return None
         uid = "anonymous"
         context = {key: [] for key in FIELDS}
         if facts is not None:
@@ -100,28 +97,28 @@ class Engine:
                 or not isinstance(ids[0], str)
                 or not ids[0]
             ):
-                return Decision(name)
+                return None
             uid = ids[0]
             context.update({key: facts[key] for key in FIELDS if key in facts})
             context["group"] = [
                 g for g, members in self._groups.items() if uid in members
             ]
-        context.update(verified=facts is not None, host=hostname, path=path)
+        context.update(verified=facts is not None, path=path)
         request = {
             "principal": {"type": "User", "id": uid},
             "action": {"type": "Action", "id": "access"},
-            "resource": {"type": "App", "id": name},
+            "resource": {"type": "Host", "id": hostname},
             "context": context,
         }
         try:
             result = is_authorized(request, self.policies, [])
         except Exception:
-            LOG.exception("Cedar evaluation failed for %s", name)
-            return Decision(name)
+            LOG.exception("Cedar evaluation failed for %s", hostname)
+            return None
         if result.diagnostics.errors:
-            LOG.error("Cedar evaluation errors for %s", name)
-            return Decision(name)
-        return Decision(name, app.response if result.allowed else None)
+            LOG.error("Cedar evaluation errors for %s", hostname)
+            return None
+        return entry.response if result.allowed else None
 
 
 if __name__ == "__main__":
@@ -133,4 +130,4 @@ if __name__ == "__main__":
         engine = Engine(parser.parse_args().directory)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    print(engine.digest, *sorted(engine.apps))
+    print(engine.digest, *sorted(engine.hosts))

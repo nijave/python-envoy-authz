@@ -360,37 +360,37 @@ def _build_crl(
 _CRL = _build_crl(_TRUSTED_CA_KEY, _TRUSTED_CA, [_REVOKED_CLIENT_CERT.serial_number])
 
 
-# Explicit host → (application, response) map the test policy is built from.
-# The host alone selects the application: built requests carry no context
-# extension, and tests that set one prove it can never override the host.
-TEST_APPS = {
-    "vikunja.example.com": ("vikunja", "vikunja"),
-    "frigate.apps.somemissing.info": ("frigate", "frigate_proxy"),
-    "other.example.com": ("other", "passthrough"),
-    "home.apps.somemissing.info": ("home", "passthrough"),
-    "home-assistant.apps.somemissing.info": ("ha", "passthrough"),
-    "example.somemissing.info": ("example", "passthrough"),
+# Explicit host → response map the test policy is built from. The host alone
+# selects the response: built requests carry no context extension, and tests
+# that set one prove it can never override the host.
+TEST_HOSTS = {
+    "vikunja.example.com": "vikunja",
+    "frigate.apps.somemissing.info": "frigate_proxy",
+    "other.example.com": "passthrough",
+    "home.apps.somemissing.info": "passthrough",
+    "home-assistant.apps.somemissing.info": "passthrough",
+    "example.somemissing.info": "passthrough",
 }
 
 
 @pytest.fixture(scope="session")
 def service_policy(tmp_path_factory):
-    """A startup snapshot covering every non-federated TEST_APPS entry; the
-    federated `vikunja` application is added per-test by grpc_servicer so the
+    """A startup snapshot covering every non-federated TEST_HOSTS entry; the
+    federated `vikunja` host is added per-test by grpc_servicer so the
     session-scoped fixture stays federation-free."""
     root = tmp_path_factory.mktemp("service-policy")
-    apps = {}
-    for host, (name, response) in TEST_APPS.items():
+    hosts = {}
+    for host, response in TEST_HOSTS.items():
         if response == "vikunja":
             continue
         rules = [
             {
-                "id": name,
+                "id": host.partition(".")[0],
                 "effect": "permit",
                 "match": {"uid": ["nick", "email-client", "mixed-case"]},
             }
         ]
-        if name == "frigate":
+        if response == "frigate_proxy":
             rules.append(
                 {
                     "id": "scrape",
@@ -399,10 +399,8 @@ def service_policy(tmp_path_factory):
                     "path": "/api/metrics",
                 }
             )
-        apps[name] = {"host": host, "response": response, "rules": rules}
-    (root / "service.yaml").write_text(
-        yaml.safe_dump({"version": 1, "applications": apps})
-    )
+        hosts[host] = {"response": response, "rules": rules}
+    (root / "service.yaml").write_text(yaml.safe_dump({"version": 1, "hosts": hosts}))
     return root
 
 
@@ -652,7 +650,7 @@ def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     init_federator("vikunja")  # wires _vikunja + _SESSIONS module globals
 
     # The wired servicer gets an isolated snapshot copy with the federated
-    # `vikunja` application bound to the provider's host, while providers.yaml
+    # `vikunja` host bound to the provider's host, while providers.yaml
     # stays outside the policy directory. Its `vikunja` response profile is
     # validated against the federation wiring at startup.
     from dataclasses import replace
@@ -660,8 +658,7 @@ def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     root = tmp_path / "policy.d"
     root.mkdir()
     doc = yaml.safe_load((service_policy / "service.yaml").read_text())
-    doc["applications"]["vikunja"] = {
-        "host": "vikunja.example.com",
+    doc["hosts"]["vikunja.example.com"] = {
         "response": "vikunja",
         "rules": [
             {

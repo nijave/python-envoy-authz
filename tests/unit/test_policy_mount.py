@@ -12,9 +12,8 @@ from scripts.check_policy_mount import PolicyMountError, check
 
 FRIGATE_POLICY = """\
 version: 1
-applications:
-  frigate:
-    host: frigate.example.test
+hosts:
+  frigate.example.test:
     response: frigate_proxy
     rules:
       - id: scrape
@@ -24,9 +23,8 @@ applications:
 """
 TASKS_POLICY = """\
 version: 1
-applications:
-  tasks:
-    host: tasks.example.test
+hosts:
+  tasks.example.test:
     response: vikunja
     rules: []
 """
@@ -146,10 +144,10 @@ def stage(tmp_path, *, env=ENV, sources=None, maps=None, proxies=None):
     return tmp_path
 
 
-def test_stage_passes_with_digest_and_app_names(tmp_path):
+def test_stage_passes_with_digest_and_hostnames(tmp_path):
     summary = check(stage(tmp_path)).split()
     assert re.fullmatch(r"[0-9a-f]{64}", summary[0])
-    assert summary[1:] == ["frigate", "tasks"]
+    assert summary[1:] == ["frigate.example.test", "tasks.example.test"]
 
 
 def test_missing_policy_dir_env(tmp_path):
@@ -168,7 +166,7 @@ def test_conflicting_application_context_ignored(tmp_path):
     summary = check(
         stage(tmp_path, proxies=[proxy("frigate.example.test"), doc])
     ).split()
-    assert summary[1:] == ["frigate", "tasks"]
+    assert summary[1:] == ["frigate.example.test", "tasks.example.test"]
 
 
 def test_duplicate_projected_paths(tmp_path):
@@ -260,7 +258,7 @@ def test_explicit_fail_open_false_allowed(tmp_path):
     summary = check(
         stage(tmp_path, proxies=[proxy("frigate.example.test"), doc])
     ).split()
-    assert summary[1:] == ["frigate", "tasks"]
+    assert summary[1:] == ["frigate.example.test", "tasks.example.test"]
 
 
 def test_optional_source_rejected(tmp_path):

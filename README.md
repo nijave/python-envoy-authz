@@ -1,7 +1,7 @@
 # python-envoy-authz
 
 This Envoy external authorization service checks each request against a Cedar
-policy compiled from YAML. The request hostname selects the application.
+policy compiled from YAML. The request hostname selects the rules.
 Envoy handles the TLS handshake and forwards any client certificate.
 The service verifies that certificate against the configured CA, clientAuth
 EKU and any configured CRL before evaluating policy.
@@ -9,7 +9,7 @@ EKU and any configured CRL before evaluating policy.
 **Access defaults to denied.** A verified certificate alone grants nothing.
 A matching forbid overrides all permits. A missing, malformed or unknown host,
 invalid certificate or evaluation error returns HTTP 403. Only a permit can
-trigger the application's configured response.
+trigger the host's configured response.
 
 | Response | On permit |
 | --- | --- |
@@ -23,7 +23,7 @@ Mount a directory of `.yaml` or `.yml` files at `POLICY_DIR` (default
 `/etc/envoy-authz/policy.d`). The service validates the complete directory at
 startup. Missing or invalid policy stops startup. Restart to load changes.
 
-For example, these two files give a group access to a single application
+For example, these two files give a group access to one protected host
 while excluding one member's tablet.
 
 **10-groups.yaml**
@@ -38,9 +38,8 @@ groups:
 
 ```yaml
 version: 1
-applications:
-  notes:
-    host: notes.example.test
+hosts:
+  notes.example.test:
     response: passthrough
     rules:
       - id: family-notes
@@ -51,9 +50,10 @@ applications:
         match: {uid: [alice], device: [tablet]}
 ```
 
-Each application owns its entire rules list. Use `rules: []` to close an
-application. Duplicate keys, application IDs, hosts, group names and rule IDs
-fail startup. Groups contain UIDs and can be referenced across files.
+Under `hosts`, use canonical lowercase DNS hostnames as keys. Each hostname
+is also the Cedar resource ID. Each host owns its entire rules
+list. Use `rules: []` to close a host. Duplicate keys, hosts, group names and
+rule IDs fail startup. Groups contain UIDs and can be referenced across files.
 
 Every selector in a rule must match. Any listed value within one selector
 suffices. Each supplied certificate must have exactly one subject USER_ID and
@@ -80,9 +80,9 @@ for valid names and selector formats.
 ## Contour and Kubernetes
 
 For a service already protected by this authorization extension, add a policy
-whose `host` matches the HTTPProxy's `spec.virtualhost.fqdn`. The YAML key
-(`notes` above) names the application in Cedar and telemetry. It only needs
-to appear in the policy. All routes on one hostname share that policy.
+entry under `hosts` that matches the HTTPProxy's `spec.virtualhost.fqdn`.
+All routes on that hostname share the policy. Traces use the normalized
+hostname in `authz.host`.
 
 For a new HTTPProxy, keep TLS client validation and point its virtual host
 at the extension. The relevant fragment for the notes example is
