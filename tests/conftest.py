@@ -360,8 +360,8 @@ def _build_crl(
 _CRL = _build_crl(_TRUSTED_CA_KEY, _TRUSTED_CA, [_REVOKED_CLIENT_CERT.serial_number])
 
 
-# Explicit host → response map the test policy is built from. The host alone
-# selects the response: built requests carry no context extension, and tests
+# Explicit host → plugin map the test policy is built from. The host alone
+# selects the plugin: built requests carry no context extension, and tests
 # that set one prove it can never override the host.
 TEST_HOSTS = {
     "vikunja.example.com": "vikunja",
@@ -380,8 +380,8 @@ def service_policy(tmp_path_factory):
     session-scoped fixture stays federation-free."""
     root = tmp_path_factory.mktemp("service-policy")
     hosts = {}
-    for host, response in TEST_HOSTS.items():
-        if response == "vikunja":
+    for host, plugin in TEST_HOSTS.items():
+        if plugin == "vikunja":
             continue
         rules = [
             {
@@ -390,7 +390,7 @@ def service_policy(tmp_path_factory):
                 "match": {"uid": ["nick", "email-client", "mixed-case"]},
             }
         ]
-        if response == "frigate_proxy":
+        if plugin == "frigate_proxy":
             rules.append(
                 {
                     "id": "scrape",
@@ -399,7 +399,7 @@ def service_policy(tmp_path_factory):
                     "path": "/api/metrics",
                 }
             )
-        hosts[host] = {"response": response, "rules": rules}
+        hosts[host] = {"plugin": plugin, "rules": rules}
     (root / "service.yaml").write_text(yaml.safe_dump({"version": 1, "hosts": hosts}))
     return root
 
@@ -631,14 +631,15 @@ def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     """In-process AuthorizationService with the federator wired, plus the
     check_request builder. Does not start a real gRPC server.
 
-    Tears down the `_vikunja`/`_SESSIONS` module globals afterward so the
+    Tears down the federator module globals afterward so the
     federator-unwired real-TLS integration suite keeps seeing them as None.
     """
     import types
 
     from envoy_authz.federator import providers, store
     from envoy_authz.federator.store import _reset, seed
-    from envoy_authz.grpc_service import AuthorizationService, init_federator
+    from envoy_authz.grpc_service import AuthorizationService
+    from envoy_authz.plugins.vikunja import init_federator, teardown_federator
 
     p = tmp_path / "providers.yaml"
     p.write_text(OP_PROVIDERS_YAML)
@@ -651,15 +652,15 @@ def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
 
     # The wired servicer gets an isolated snapshot copy with the federated
     # `vikunja` host bound to the provider's host, while providers.yaml
-    # stays outside the policy directory. Its `vikunja` response profile is
-    # validated against the federation wiring at startup.
+    # stays outside the policy directory. Its `vikunja` plugin is validated
+    # against the federation wiring at startup.
     from dataclasses import replace
 
     root = tmp_path / "policy.d"
     root.mkdir()
     doc = yaml.safe_load((service_policy / "service.yaml").read_text())
     doc["hosts"]["vikunja.example.com"] = {
-        "response": "vikunja",
+        "plugin": "vikunja",
         "rules": [
             {
                 "id": "tasks",
@@ -679,8 +680,5 @@ def grpc_servicer(service_policy, ha_config, check_request, tmp_path):
     yield types.SimpleNamespace(servicer=servicer, check_request=check_request)
 
     # Reset module globals so the unwired state is restored for other suites
-    # (the integration tests rely on _vikunja/_SESSIONS being None).
-    from envoy_authz import grpc_service as _gs
-
-    _gs._vikunja = None
-    _gs._SESSIONS = None
+    # (the integration tests rely on them being None).
+    teardown_federator()

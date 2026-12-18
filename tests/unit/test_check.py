@@ -94,9 +94,9 @@ def test_check_allows_through_when_get_bearer_returns_none(
 ):
     # get_bearer returns None → OK with NO Authorization header (client's
     # incoming bearer was verified locally).
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
-    monkeypatch.setattr(grpc_service, "get_bearer", lambda *a, **k: None)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", lambda *a, **k: None)
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1",
@@ -188,12 +188,12 @@ def test_check_frontend_oidc_path_passes_through_untouched(
     """The callback page the bootstrap script navigates to must render
     normally, not get intercepted into another bootstrap page (which would
     loop) or federated (get_bearer must not run for it)."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     def _boom(*a, **k):
         raise AssertionError("get_bearer must not run on Vikunja's own OIDC path")
 
-    monkeypatch.setattr(grpc_service, "get_bearer", _boom)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", _boom)
     # Real Envoy always includes the query string in `path` — this is exactly
     # how the bootstrap script's own navigation (?code=...&state=...) arrives.
     # A bare-path comparison with no query string would pass vacuously here.
@@ -213,12 +213,12 @@ def test_check_backend_oidc_callback_path_passes_through_untouched(
 ):
     """The frontend's own POST redeeming the code must reach Vikunja
     untouched too, even though it is not a document navigation."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     def _boom(*a, **k):
         raise AssertionError("get_bearer must not run on Vikunja's own OIDC path")
 
-    monkeypatch.setattr(grpc_service, "get_bearer", _boom)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", _boom)
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1/auth/openid/broker/callback",
@@ -233,11 +233,11 @@ def test_check_denies_503_on_retryable_federation_failure(
     grpc_servicer, email_client_cert_pem, monkeypatch
 ):
     # Vikunja 5xx → retryable → 503.
-    from envoy_authz import grpc_service
     from envoy_authz.federator.vikunja import DownstreamError
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setattr(
-        grpc_service,
+        vikunja_plugin,
         "get_bearer",
         lambda *a, **k: (_ for _ in ()).throw(
             DownstreamError("callback 500", retryable=True)
@@ -261,11 +261,11 @@ def test_check_denies_401_on_terminal_federation_failure(
     grpc_servicer, email_client_cert_pem, monkeypatch
 ):
     # Vikunja 4xx → terminal → 401.
-    from envoy_authz import grpc_service
     from envoy_authz.federator.vikunja import DownstreamError
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setattr(
-        grpc_service,
+        vikunja_plugin,
         "get_bearer",
         lambda *a, **k: (_ for _ in ()).throw(
             DownstreamError("callback 403", retryable=False)
@@ -291,10 +291,10 @@ def test_check_denies_401_when_subject_derivation_fails(
     parse earlier in Check already failed) was unprotected, so a raise there
     escaped Check entirely instead of denying — contradicting "parsing is
     best-effort and must never affect the decision" for federation hosts."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setattr(
-        grpc_service,
+        vikunja_plugin,
         "derive_subject",
         lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")),
     )
@@ -316,7 +316,7 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
 ):
     # Regression: the Frigate path must keep working unchanged (orthogonal to
     # federation). get_bearer must NOT be called on the Frigate path.
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     called = {"n": 0}
 
@@ -324,7 +324,7 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
         called["n"] += 1
         raise AssertionError("get_bearer must not run on the Frigate path")
 
-    monkeypatch.setattr(grpc_service, "get_bearer", _boom)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", _boom)
     req = grpc_servicer.check_request(
         host="frigate.apps.somemissing.info",
         path="/api/other",
@@ -358,7 +358,7 @@ def test_init_federator_names_the_missing_provider(tmp_path):
     import pytest
 
     from envoy_authz.federator import providers
-    from envoy_authz.grpc_service import init_federator
+    from envoy_authz.plugins.vikunja import init_federator
 
     p = tmp_path / "providers.yaml"
     p.write_text(
@@ -625,9 +625,9 @@ def test_check_app_token_post_without_a_body_falls_through(
 ):
     """Without `with_request_body` Envoy sends no body: the token POST must not
     be intercepted, falling through to the normal bearer-injection ladder."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
-    monkeypatch.setattr(grpc_service, "get_bearer", lambda *a, **k: None)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", lambda *a, **k: None)
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1/oauth/token",
@@ -646,9 +646,9 @@ def test_check_app_token_post_for_another_client_falls_through(
     request and must fall through untouched."""
     from urllib.parse import urlencode
 
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
-    monkeypatch.setattr(grpc_service, "get_bearer", lambda *a, **k: None)
+    monkeypatch.setattr(vikunja_plugin, "get_bearer", lambda *a, **k: None)
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1/oauth/token",

@@ -181,17 +181,17 @@ def check(root: Path) -> str:
     extra = sorted(hosts - policy_hosts)
     _require(not missing, f"no HTTPProxy for policy hosts {missing}")
     _require(not extra, f"HTTPProxy hosts missing from policy {extra}")
-    for profile, variable in (
+    for plugin, variable in (
         ("frigate_proxy", "FRIGATE_PROXY_HOST"),
         ("vikunja", "VIKUNJA_HOST"),
     ):
         destinations = [
-            host for host, entry in engine.hosts.items() if entry.response == profile
+            host for host, entry in engine.hosts.items() if entry.plugin == plugin
         ]
         expected = [env[variable]] if env.get(variable) else []
         _require(
             destinations == expected,
-            f"credential destination for {profile} must match {variable}",
+            f"credential destination for {plugin} must match {variable}",
         )
     return f"{engine.digest} {' '.join(sorted(engine.hosts))}".strip()
 

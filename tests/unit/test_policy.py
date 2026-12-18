@@ -110,7 +110,7 @@ def test_anonymous_cannot_inherit(tmp_path, match):
         tmp_path,
         {
             "app.example.test": {
-                "response": "passthrough",
+                "plugin": "passthrough",
                 "rules": [{"id": "anon", "effect": "permit", "match": match}],
             }
         },
@@ -185,7 +185,7 @@ def test_empty_rules_compile_to_default_deny(tmp_path):
         tmp_path,
         {
             "app.example.test": {
-                "response": "passthrough",
+                "plugin": "passthrough",
                 "rules": [],
             }
         },
@@ -193,12 +193,30 @@ def test_empty_rules_compile_to_default_deny(tmp_path):
     assert decide(engine, "app.example.test", facts()) is None
 
 
+def test_omitted_plugin_defaults_to_passthrough(tmp_path):
+    engine = build(
+        tmp_path,
+        {
+            "app.example.test": {
+                "rules": [
+                    {
+                        "id": "alice",
+                        "effect": "permit",
+                        "match": {"uid": ["alice"]},
+                    }
+                ]
+            }
+        },
+    )
+    assert decide(engine, "app.example.test", facts()) == "passthrough"
+
+
 def test_selector_alternatives_and_multiple_ous(tmp_path):
     engine = build(
         tmp_path,
         {
             "app.example.test": {
-                "response": "passthrough",
+                "plugin": "passthrough",
                 "rules": [
                     {
                         "id": "staff",

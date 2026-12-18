@@ -9,11 +9,17 @@ EKU and any configured CRL before evaluating policy.
 **Access defaults to denied.** A verified certificate alone grants nothing.
 A matching forbid overrides all permits. A missing, malformed or unknown host,
 invalid certificate or evaluation error returns HTTP 403. Only a permit can
-trigger the host's configured response.
+trigger the host's configured plugin.
 
-| Response | On permit |
+Each host may select one built-in `plugin`. Omitting `plugin` defaults to
+`passthrough`. Naming it explicitly is also valid. Unknown plugin names and the
+unreleased `response` field are rejected at startup. Plugins run only after a
+Cedar permit and cannot grant access. A plugin exception fails closed as a
+denial.
+
+| Plugin | On permit |
 | --- | --- |
-| `passthrough` | Preserve the client's credentials and add no headers. |
+| `passthrough` (default) | Preserve the client's credentials and add no headers. |
 | `frigate_proxy` | Inject `X-Proxy-Secret` upstream. The host must match `FRIGATE_PROXY_HOST` at startup. |
 | `vikunja` | Run [OAuth2 federation](docs/federation.md), including browser and app login. Requires a configured provider bound to the host. |
 
@@ -40,7 +46,6 @@ groups:
 version: 1
 hosts:
   notes.example.test:
-    response: passthrough
     rules:
       - id: family-notes
         effect: permit

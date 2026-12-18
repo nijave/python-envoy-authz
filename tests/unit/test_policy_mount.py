@@ -14,7 +14,7 @@ FRIGATE_POLICY = """\
 version: 1
 hosts:
   frigate.example.test:
-    response: frigate_proxy
+    plugin: frigate_proxy
     rules:
       - id: scrape
         effect: permit
@@ -25,7 +25,7 @@ TASKS_POLICY = """\
 version: 1
 hosts:
   tasks.example.test:
-    response: vikunja
+    plugin: vikunja
     rules: []
 """
 ENV = {
@@ -315,6 +315,34 @@ def test_invalid_policy_payload_rejected(tmp_path):
         "authz-b-v1": {"tasks.yaml": TASKS_POLICY},
     }
     with pytest.raises(ValueError, match="invalid policy file"):
+        check(stage(tmp_path, maps=maps))
+
+
+@pytest.mark.parametrize(
+    "host_entry",
+    [
+        "    response: frigate_proxy\n",
+        "    plugin: magic\n",
+    ],
+    ids=["old-response", "unknown-plugin"],
+)
+def test_invalid_plugin_field_rejected(tmp_path, host_entry):
+    policy = (
+        "version: 1\n"
+        "hosts:\n"
+        "  frigate.example.test:\n"
+        f"{host_entry}"
+        "    rules:\n"
+        "      - id: scrape\n"
+        "        effect: permit\n"
+        "        public: true\n"
+        "        path: /api/metrics\n"
+    )
+    maps = {
+        "authz-a-v1": {"apps.yaml": policy},
+        "authz-b-v1": {"tasks.yaml": TASKS_POLICY},
+    }
+    with pytest.raises(ValueError):
         check(stage(tmp_path, maps=maps))
 
 

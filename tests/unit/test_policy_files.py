@@ -17,12 +17,13 @@ def write_dir(tmp_path, files):
         )
 
 
-def host_doc(rules, *, host="app.example.test", response="passthrough"):
+def host_doc(rules, *, host="app.example.test", plugin="passthrough"):
+    plugin_line = f"    plugin: {plugin}\n" if plugin is not None else ""
     body = (
         "version: 1\n"
         "hosts:\n"
         f"  {host}:\n"
-        f"    response: {response}\n"
+        f"{plugin_line}"
         "    rules:\n" + textwrap.indent(rules.rstrip("\n"), "      ") + "\n"
     )
     return body
@@ -46,7 +47,7 @@ def test_projection(tmp_path):
         "shell.example.test",
         "tasks.example.test",
     }
-    assert bundle.hosts["frigate.example.test"].response == "frigate_proxy"
+    assert bundle.hosts["frigate.example.test"].plugin == "frigate_proxy"
     assert digest == read_bundle(SAMPLES)[1]
 
 
@@ -83,13 +84,13 @@ def test_duplicate_host_key_in_one_file(tmp_path):
         "version: 1\n"
         "hosts:\n"
         "  extra.example.test:\n"
-        "    response: passthrough\n"
+        "    plugin: passthrough\n"
         "    rules:\n"
         "      - id: r\n"
         "        effect: permit\n"
         "        match: {uid: [alice]}\n"
         "  extra.example.test:\n"
-        "    response: passthrough\n"
+        "    plugin: passthrough\n"
         "    rules: []\n"
     )
     with pytest.raises(ValueError, match="30-dup.yaml.*duplicate key.*line"):
@@ -102,8 +103,8 @@ def test_nested_duplicate_key(tmp_path):
         "version: 1\n"
         "hosts:\n"
         "  extra.example.test:\n"
-        "    response: passthrough\n"
-        "    response: vikunja\n"
+        "    plugin: passthrough\n"
+        "    plugin: vikunja\n"
         "    rules:\n"
         "      - id: r\n"
         "        effect: permit\n"
@@ -124,6 +125,25 @@ def test_old_applications_shape_rejected(tmp_path):
                 "applications:\n"
                 "  app:\n"
                 "    host: app.example.test\n"
+                "    plugin: passthrough\n"
+                "    rules: []\n"
+            )
+        },
+    )
+    with pytest.raises(ValueError):
+        read_bundle(tmp_path)
+
+
+def test_old_response_field_rejected(tmp_path):
+    """Version 1 was never released, so the old `response` key is rejected
+    rather than aliased to `plugin`."""
+    write_dir(
+        tmp_path,
+        {
+            "apps.yaml": (
+                "version: 1\n"
+                "hosts:\n"
+                "  app.example.test:\n"
                 "    response: passthrough\n"
                 "    rules: []\n"
             )
@@ -131,6 +151,18 @@ def test_old_applications_shape_rejected(tmp_path):
     )
     with pytest.raises(ValueError):
         read_bundle(tmp_path)
+
+
+def test_unknown_plugin_rejected(tmp_path):
+    write_dir(tmp_path, {"apps.yaml": host_doc("[]", plugin="magic")})
+    with pytest.raises(ValueError):
+        read_bundle(tmp_path)
+
+
+def test_omitted_plugin_defaults_to_passthrough(tmp_path):
+    write_dir(tmp_path, {"apps.yaml": host_doc("[]", plugin=None)})
+    bundle, _ = read_bundle(tmp_path)
+    assert bundle.hosts["app.example.test"].plugin == "passthrough"
 
 
 @pytest.mark.parametrize(
@@ -264,11 +296,11 @@ def test_public_federation_rejected(tmp_path):
             "10-groups.yaml": GROUPS,
             "apps.yaml": host_doc(
                 "- id: r\n  effect: permit\n  public: true\n  path: /api/metrics",
-                response="vikunja",
+                plugin="vikunja",
             ),
         },
     )
-    with pytest.raises(ValueError, match="federation"):
+    with pytest.raises(ValueError, match="plugin requires a verified certificate"):
         read_bundle(tmp_path)
 
 

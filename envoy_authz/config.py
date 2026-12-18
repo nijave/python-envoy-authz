@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     device_domain: str = "ha.apps.somemissing.info"
     frigate_proxy_host: str | None = None
 
-    # Only the vikunja response requires the optional federator.
+    # Only the vikunja plugin requires the optional federator.
     idp_issuer: str | None = None
     secret_key: SecretStr | None = None
     providers_file: str | None = None

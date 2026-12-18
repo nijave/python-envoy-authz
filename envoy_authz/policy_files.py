@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .plugins import PLUGINS
 from .policy_facts import FIELDS, LABEL, UID
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
@@ -69,8 +70,17 @@ class Host(Strict):
     """One protected hostname: stored once, used for lookup and as the
     Cedar `Host` resource ID."""
 
-    response: Literal["passthrough", "frigate_proxy", "vikunja"]
+    plugin: str = "passthrough"
     rules: list[Rule]
+
+    @model_validator(mode="after")
+    def validate_plugin(self):
+        plugin = PLUGINS.get(self.plugin)
+        if plugin is None:
+            raise ValueError("unknown plugin")
+        if plugin.requires_certificate and any(rule.public for rule in self.rules):
+            raise ValueError("plugin requires a verified certificate")
+        return self
 
 
 class Document(Strict):
@@ -174,7 +184,5 @@ def read_bundle(root: Path) -> tuple[Document, str]:
                 raise ValueError(f"duplicate rule id {rule.id}")
             if set(rule.match.get("group", [])) - merged.groups.keys():
                 raise ValueError(f"unknown group in {rule.id}")
-            if rule.public and entry.response == "vikunja":
-                raise ValueError(f"federation requires authentication in {rule.id}")
             ids.add(rule.id)
     return merged, digest.hexdigest()

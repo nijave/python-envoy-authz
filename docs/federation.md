@@ -1,6 +1,6 @@
 # mTLS → OAuth2 Federation
 
-This guide covers the `vikunja` response profile. The [authorization
+This guide covers the `vikunja` plugin. The [authorization
 policy](../README.md#policy) applies to every request, including requests
 with a cached bearer and OAuth callbacks.
 
@@ -272,7 +272,7 @@ never leak in repr/logs.
 
 **Federation is opt-in.** Set `IDP_ISSUER`, `SECRET_KEY` and `PROVIDERS_FILE`
 together. If any is missing, the service disables the OP and accepts only
-`passthrough` and `frigate_proxy` policies.
+`passthrough` and `frigate_proxy` plugin policies.
 
 `PROVIDERS_FILE` has no usable default: the shipped file lives at
 `envoy_authz/providers.yaml` inside the package, which does not match the

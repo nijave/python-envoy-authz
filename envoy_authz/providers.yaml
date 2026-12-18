@@ -8,7 +8,7 @@
 # rather than silently fall back to a value published in this repo.
 providers:
   vikunja:
-    # Credential destinations for the vikunja response. Cedar controls access.
+    # Credential destinations for the vikunja plugin. Cedar controls access.
     hosts:
       - "${VIKUNJA_HOST:-vikunja.apps.somemissing.info}"
     client_id: "${VIKUNJA_CLIENT_ID:-vikunja}"

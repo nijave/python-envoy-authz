@@ -8,7 +8,7 @@
 version: 1
 hosts:
   vikunja.local:
-    response: vikunja
+    plugin: vikunja
     rules:
       - id: local-user
         effect: permit

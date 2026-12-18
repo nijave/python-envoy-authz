@@ -80,7 +80,7 @@ class Engine:
     def decide(
         self, host: str, path: str, facts: dict[str, list[str]] | None
     ) -> str | None:
-        """Select by normalized hostname. Only a permit carries a response."""
+        """Select by normalized hostname. Only a permit carries a plugin."""
         hostname = normalized_host(host)
         if hostname is None:
             return None
@@ -118,7 +118,7 @@ class Engine:
         if result.diagnostics.errors:
             LOG.error("Cedar evaluation errors for %s", hostname)
             return None
-        return entry.response if result.allowed else None
+        return entry.plugin if result.allowed else None
 
 
 if __name__ == "__main__":

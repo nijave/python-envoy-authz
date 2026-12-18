@@ -161,7 +161,7 @@ def test_lifespan_flushes_tracer_provider(monkeypatch, tmp_path):
 def test_lifespan_loads_providers_and_wires_federator(monkeypatch, tmp_path):
     """The lifespan also loads providers, seeds the OP store, and wires the
     federator module globals — then tears them down on shutdown."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
@@ -182,15 +182,15 @@ def test_lifespan_loads_providers_and_wires_federator(monkeypatch, tmp_path):
 
     async def run():
         async with main_module.lifespan(app):
-            assert grpc_service._vikunja is not None
-            assert grpc_service._SESSIONS is not None
+            assert vikunja_plugin._vikunja is not None
+            assert vikunja_plugin._SESSIONS is not None
             fake_server.start.assert_called_once()
 
     asyncio.run(run())
 
     # Teardown resets the federator globals + drains the gRPC server.
-    assert grpc_service._vikunja is None
-    assert grpc_service._SESSIONS is None
+    assert vikunja_plugin._vikunja is None
+    assert vikunja_plugin._SESSIONS is None
     fake_server.stop.assert_called_once_with(grace=10)
 
 
@@ -198,7 +198,7 @@ def test_lifespan_skips_federation_when_not_configured(monkeypatch, tmp_path):
     """Federation is opt-in. With the pre-federation env set (the shipped k8s
     manifest) startup must succeed and simply not wire the federator, rather
     than failing validation and taking the policy-driven gate down with it."""
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
@@ -215,8 +215,8 @@ def test_lifespan_skips_federation_when_not_configured(monkeypatch, tmp_path):
 
     async def run():
         async with main_module.lifespan(app):
-            assert grpc_service._vikunja is None
-            assert grpc_service._SESSIONS is None
+            assert vikunja_plugin._vikunja is None
+            assert vikunja_plugin._SESSIONS is None
             fake_server.start.assert_called_once()
 
     asyncio.run(run())
@@ -228,7 +228,7 @@ def test_failed_grpc_startup_does_not_leak_the_federator_pool(monkeypatch, tmp_p
     so its failure must still release the httpx pool."""
     import pytest
 
-    from envoy_authz import grpc_service
+    from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
@@ -252,8 +252,8 @@ def test_failed_grpc_startup_does_not_leak_the_federator_pool(monkeypatch, tmp_p
     with pytest.raises(FileNotFoundError):
         asyncio.run(run())
 
-    assert grpc_service._vikunja is None
-    assert grpc_service._SESSIONS is None
+    assert vikunja_plugin._vikunja is None
+    assert vikunja_plugin._SESSIONS is None
 
 
 def _build_and_capture_pool(monkeypatch, tmp_path, ha_config, max_workers):

@@ -95,12 +95,14 @@ def test_invalid_authority_denies_even_on_public_path(ha_config, check_request, 
     assert not response.HasField("ok_response")
 
 
-def test_federated_profile_is_host_selected(
+def test_federated_plugin_is_host_selected(
     grpc_servicer, trusted_client_cert_pem, monkeypatch
 ):
     svc = grpc_servicer.servicer
     marker = external_auth_pb2.CheckResponse()
-    monkeypatch.setattr(svc, "_federate", lambda *args, **kwargs: marker)
+    monkeypatch.setattr(
+        svc._plugins["vikunja"], "handle", lambda *args, **kwargs: marker
+    )
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path="/api/v1",
@@ -135,7 +137,7 @@ def test_device_denied_before_federation(
     def unexpected(*args, **kwargs):
         pytest.fail("federation ran before policy")
 
-    monkeypatch.setattr(svc, "_federate", unexpected)
+    monkeypatch.setattr(svc._plugins["vikunja"], "handle", unexpected)
     req = grpc_servicer.check_request(
         host="vikunja.example.com",
         path=path,
@@ -169,6 +171,72 @@ def test_invalid_cert_on_public_path_denied(ha_config, check_request):
     assert "X-Proxy-Secret" not in leaked
 
 
+@pytest.mark.parametrize(
+    "path, cert",
+    [("/api/events", None), ("/api/metrics", "not-a-cert")],
+    ids=["policy-denied", "invalid-cert"],
+)
+def test_denied_or_invalid_cert_never_invokes_plugin(
+    ha_config, check_request, path, cert, monkeypatch
+):
+    svc = AuthorizationService(ha_config)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("plugin ran without a Cedar permit")
+
+    monkeypatch.setattr(svc._plugins["frigate_proxy"], "handle", unexpected)
+    req = check_request(
+        host="frigate.apps.somemissing.info",
+        path=path,
+        client_cert_pem=cert,
+    )
+    resp = svc.Check(req, None)
+    assert resp.status.code == code_pb2.PERMISSION_DENIED
+    assert resp.denied_response.status.code == 403
+    assert not resp.HasField("ok_response")
+
+
+def test_unexpected_plugin_failure_denies(
+    ha_config, check_request, trusted_client_cert_pem, monkeypatch
+):
+    svc = AuthorizationService(ha_config)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("plugin bug")
+
+    monkeypatch.setattr(svc._plugins["frigate_proxy"], "handle", boom)
+    req = check_request(
+        host="frigate.apps.somemissing.info",
+        path="/",
+        client_cert_pem=trusted_client_cert_pem,
+    )
+    resp = svc.Check(req, None)
+    assert resp.status.code == code_pb2.PERMISSION_DENIED
+    assert resp.denied_response.status.code == 403
+    assert resp.denied_response.body == '{"error": "Unauthorized"}'
+    assert not resp.HasField("ok_response")
+
+
+def test_omitted_plugin_defaults_to_passthrough(
+    ha_config, check_request, service_policy, tmp_path, trusted_client_cert_pem
+):
+    root = tmp_path / "policy.d"
+    root.mkdir()
+    doc = yaml.safe_load((service_policy / "service.yaml").read_text())
+    doc["hosts"]["home.apps.somemissing.info"].pop("plugin")
+    (root / "policy.yaml").write_text(yaml.safe_dump(doc))
+    settings = ha_config.settings.model_copy(update={"policy_dir": str(root)})
+    svc = AuthorizationService(replace(ha_config, settings=settings))
+    req = check_request(
+        host="home.apps.somemissing.info",
+        path="/",
+        client_cert_pem=trusted_client_cert_pem,
+    )
+    resp = svc.Check(req, None)
+    assert resp.status.code == code_pb2.OK
+    assert not resp.ok_response.headers
+
+
 def test_invalid_bundle_prevents_registration(ha_config, tmp_path):
     """A snapshot without hosts must fail startup, not serve an empty
     policy that denies everything silently."""
@@ -184,7 +252,7 @@ def test_empty_policy_dir_prevents_registration(ha_config):
 
 
 def test_unbound_proxy_credential_destination_rejected(ha_config):
-    """The `frigate_proxy` app's host must match the independently configured
+    """The `frigate_proxy` plugin's host must match the independently configured
     `FRIGATE_PROXY_HOST`, or startup fails: the host binding limits where the
     proxy secret can go but can never authorize a request."""
     settings = ha_config.settings.model_copy(
@@ -196,7 +264,7 @@ def test_unbound_proxy_credential_destination_rejected(ha_config):
 
 def test_unbound_federation_destination_rejected(grpc_servicer, tmp_path):
     """The `vikunja` host key must be bound to the provider's host at startup;
-    moving the response to an unbound hostname fails registration."""
+    moving the plugin to an unbound hostname fails registration."""
     policy = tmp_path / "policy.d" / "fed.yaml"
     doc = yaml.safe_load(policy.read_text())
     doc["hosts"]["unbound.example.com"] = doc["hosts"].pop("vikunja.example.com")

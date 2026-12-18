@@ -1,7 +1,7 @@
 version: 1
 hosts:
   frigate.example.test:
-    response: frigate_proxy
+    plugin: frigate_proxy
     rules:
       - id: scrape
         effect: permit
@@ -14,13 +14,13 @@ hosts:
         effect: forbid
         match: {uid: [alice], device: [tablet]}
   shell.example.test:
-    response: passthrough
+    plugin: passthrough
     rules:
       - id: managed-desktop
         effect: permit
         match: {uid: [alice], device: [desktop], organization: [homelab]}
   tasks.example.test:
-    response: vikunja
+    plugin: vikunja
     rules:
       - id: tasks
         effect: permit

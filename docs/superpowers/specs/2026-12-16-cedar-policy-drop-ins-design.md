@@ -29,7 +29,7 @@ separates three responsibilities.
 |---|---|---|
 | Authentication | The leaf certificate Envoy observed, the configured CA, clientAuth EKU and any configured CRL | Verified facts, no certificate, or a failure |
 | Authorization | HTTP authority and raw path, verified facts and policy snapshot | Deny, or permit for one policy host |
-| Response | The permitted host's response profile and existing backend configuration | Passthrough, Frigate header injection or Vikunja protocol handling |
+| Response plugin | The permitted host's configured plugin and existing backend configuration | Passthrough, Frigate header injection or Vikunja protocol handling |
 
 Only the middle step can grant access. A failure at any step can stop the
 request. No credential, cached session, OAuth callback or unclaimed provider
@@ -64,7 +64,7 @@ groups:
 version: 1
 hosts:
   cameras.example.test:
-    response: frigate_proxy
+    plugin: frigate_proxy
     rules:
       - id: metrics
         effect: permit
@@ -84,7 +84,6 @@ hosts:
 version: 1
 hosts:
   shell.example.test:
-    response: passthrough
     rules:
       - id: managed-desktop
         effect: permit
@@ -111,10 +110,12 @@ Put conditions that must hold together in **one rule**.
   Membership is direct. A group may be referenced across files.
 - The top-level `hosts` mapping keys are canonical lowercase DNS hostnames,
   stored once and used for lookup and as the Cedar resource ID. Each host has
-  a required `response` and its complete `rules` list. An empty list closes
-  the host. Omitting the list is an error. A second file cannot extend or
-  replace that host. Keeping permits and forbids together prevents a missing
-  deny file from silently widening a host's grants.
+  an optional `plugin` and its complete `rules` list. Omitting `plugin`
+  defaults to `passthrough`. Naming it explicitly is also valid.
+  Unknown plugin names and the unreleased `response` field are rejected.
+  An empty `rules` list closes the host. Omitting the list is an error. A
+  second file cannot extend or replace that host. Keeping permits and forbids
+  together prevents a missing deny file from silently widening a host's grants.
 - Group names and rule IDs use `[a-z][a-z0-9_-]{0,62}`.
   Hosts, group names and rule IDs must each be unique
   within their respective namespace across the snapshot.
@@ -195,14 +196,24 @@ telemetry identity; the raw authority is not recorded a second time.
 4. Return gRPC `PERMISSION_DENIED` and HTTP 403 for no matching permit, any
    matching forbid, a Cedar exception or any evaluation diagnostic error,
    even if the evaluator also returned allow. Include no upstream credentials.
-5. After an allow, dispatch the configured response. A profile cannot grant
-   access or silently degrade to a different profile.
+5. After an allow, dispatch the configured plugin through one typed
+   post-permit hook. A plugin cannot grant access or silently degrade to a
+   different one. The hook receives a small typed request context (request,
+   config, headers, raw path, verified certificate and best-effort identity)
+   and returns an Envoy `CheckResponse`. Denied requests, including requests
+   with an invalid certificate, skip the hook. Anonymous requests reach it
+   only after a public permit on a plugin that accepts anonymous requests.
+   The static registry defines the supported plugin names and which plugins
+   require a certificate. An unexpected plugin exception fails closed
+   as a denial, while deliberate downstream 401/503 responses and direct
+   Envoy responses (browser bootstrap, app OAuth redirects and JSON) pass
+   through unchanged.
 
-| Profile | Behavior after allow | Required startup check |
+| Plugin | Behavior after allow | Required startup check |
 |---|---|---|
-| `passthrough` | Preserve the client's credentials and add no authorization headers. | Explicitly selected by the policy host. |
+| `passthrough` (default) | Return an empty OK response that preserves the client's credentials and adds no authorization headers. | No binding is required. Selected when omitted or named explicitly. |
 | `frigate_proxy` | Inject the existing `X-Proxy-Secret`, including on allowed public metrics. | Host must equal the independently configured `FRIGATE_PROXY_HOST`. |
-| `vikunja` | Run the existing OAuth, browser bootstrap, callback and bearer logic. Preserve downstream 401 and 503 handling. | Federation is initialized and its provider claims this host. |
+| `vikunja` | Run the existing OAuth, browser bootstrap, callback and bearer logic. Preserve downstream 401 and 503 handling. | Federation is initialized and its provider claims this host. Public rules are rejected. |
 
 The hostname does not select a secret by name. Credentials remain in
 the existing secret configuration. Host checks that protect a credential
@@ -220,8 +231,8 @@ Order is for repeatability only.
 
 Reject unreadable or unexpected visible entries, duplicate YAML keys,
 aliases, merges, multiple documents, unknown fields, invalid values,
-duplicate definitions, unresolved groups, invalid response bindings and
-snapshots without hosts. A startup error prevents the new process
+duplicate definitions, unresolved groups, unknown plugins, invalid plugin
+bindings and snapshots without hosts. A startup error prevents the new process
 from serving. No partial load, live file watcher or request-time file I/O.
 The gRPC workers share one immutable compiled snapshot.
 

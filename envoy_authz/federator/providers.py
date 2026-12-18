@@ -28,7 +28,7 @@ DEFAULT_SCOPE = "openid profile email"
 class Provider(BaseModel):
     """One downstream backend the federator can federate to."""
 
-    # Startup checks this allowlist before binding a federation response.
+    # Startup checks this allowlist before binding the federation plugin.
     hosts: list[str]
     client_id: str
     client_secret: str
