@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make every access grant, including public endpoints, reviewable in YAML and enforce it against the verified client certificate and the application selected by Contour.
+**Goal:** Make every access grant, including public endpoints, reviewable in YAML and enforce it against the verified client certificate and the application selected by hostname.
 
-**Architecture:** Load a directory of strict YAML documents as one immutable Cedar policy set before gRPC starts serving. Bind Contour's application ID to its configured authority, extract certificate facts, then evaluate one Cedar request. Only an allow can reach the configured response handler, which can still refuse a request if federation fails.
+**Architecture:** Load a directory of strict YAML documents as one immutable Cedar policy set before gRPC starts serving. Index the configured applications by hostname, extract certificate facts, then evaluate one Cedar request. Only an allow can reach the configured response handler, which can still refuse a request if federation fails.
 
 **Tech Stack:** Python 3.12+ (image and CI 3.15), Poetry, Pydantic 2, PyYAML, cryptography, cedarpy 4.12.2, pytest, Contour HTTPProxy, projected Kubernetes ConfigMaps, Argo CD.
 
@@ -18,7 +18,7 @@ This is a plan. The example grants use test identities. They do not assign house
 2. A drop-in may define groups, applications or both. One document owns each application and its complete list of rules. A shared group can span applications. Duplicate keys, owners, rule IDs and unknown references fail startup. This prevents losing an isolated deny file while retaining the same app's allow file. A missing app cannot grant access.
 3. Each rule targets its enclosing application. Alternatives within a selector are OR, different selectors are AND, matching permits are additive, any matching forbid wins. No match means HTTP 403. A device selector requires a UID or group constraint to bind ownership. A fingerprint identifies one issuance. UID and device grants survive renewal. A user grant covers new devices too. For device allowlists, omit the broader user grant.
 4. `public: true` requires an exact raw HTTP path. It applies both with and without a verified certificate. Keep the current Frigate `/api/metrics` behavior for absent certificates and all methods. A query string, trailing slash or prefix match does not count. Reject a supplied invalid certificate even here, a deliberate tightening. Do not enable public access on a federated application.
-5. Only policy can say yes. Verification, invalid input, unknown app, host mismatch, missing configuration and backend failures may say no. No legacy “valid cert means allow” mode or compiled-in exception. Routing is separate from authorization. Protocol-specific callback paths stay inside the already-authorized Vikunja handler.
+5. Only policy can say yes. Verification, invalid input, unknown host, missing configuration and backend failures may say no. No legacy “valid cert means allow” mode or compiled-in exception. Routing is separate from authorization. Protocol-specific callback paths stay inside the already-authorized Vikunja handler.
 6. Require a complete startup snapshot. Use versioned immutable ConfigMaps and a Deployment rollout. No watcher, Kubernetes API client, request-time filesystem I/O or dependence on Reloader discovering projected volumes. All policy writers control authorization and must have the same review permissions as the authz deployment.
 
 ### What replaces the existing branches
@@ -92,9 +92,9 @@ Removing `scrape` must close anonymous access with no Python change. Giving a di
 | `tests/unit/test_policy_{facts,files}.py`, `tests/unit/test_policy.py`, `tests/unit/test_policy_check.py` | Independent behavioral tests |
 | `tests/conftest.py`, existing Check tests, `tests/fixtures/policy.d/` | Run current workflows with explicit policies |
 | `README.md`, `docs/federation.md`, `docker-compose.vikunja.yml`, `k8s.yaml` | Operator contract and runnable examples |
-| `$INFRA/python-envoy-authz.yaml`, `$INFRA/python-envoy-authz-policies.yaml`, seven HTTPProxies below | Actual mounts, identity of each app and controlled cutover |
+| `$INFRA/python-envoy-authz.yaml`, `$INFRA/python-envoy-authz-policies.yaml` | Actual mounts, per-host policy and controlled cutover |
 
-Keep the current image pinned until the projections and context keys are deployed. Stage those changes while the old image ignores them. Do not merge an automated image bump ahead of the configuration.
+Keep the current image pinned until the projected files are mounted and checked against the existing protected hostnames. Stage those changes while the old image ignores them. Do not merge an automated image bump ahead of the configuration.
 
 ### Task 1: Extract authenticated policy facts
 
@@ -347,154 +347,10 @@ def read_bundle(root: Path):
 **Files:** Modify `pyproject.toml`, `poetry.lock`. Create `envoy_authz/policy.py` and `tests/unit/test_policy.py`.
 
 - [ ] **Step 1: Add the dependency and verify the runtime target.** Run `poetry add 'cedarpy==4.12.2'` then `poetry run python -c 'from cedarpy import PolicySet, is_authorized, validate_policies'`. Inspect the lockfile for unrelated changes. Check the Python 3.15 image build and CI on each deployed CPU architecture since this is a native extension.
-- [ ] **Step 2: Specify the behavior, including a policy-only reversal.** Synthetic facts isolate the compiler from X.509 parsing.
-
-```python
-from pathlib import Path
-import pytest
-import yaml
-from envoy_authz.policy import Engine
-
-SAMPLES = Path(__file__).parents[1] / "fixtures/policy.d"
-
-def facts(user="alice", device="desktop", fingerprint="b" * 64):
-    return {"uid": [user], "device": [device], "sha256": [fingerprint],
-            "common_name": [], "organization": ["homelab"], "organizational_unit": []}
-
-def test_one_decision():
-    engine = Engine(SAMPLES)
-    def check(app, who, path="/"):
-        return engine.decide(app, engine.apps[app].host, path, who)
-    assert check("frigate", facts("bob")) == "frigate_proxy"
-    assert check("frigate", facts(device="tablet")) is None
-    assert check("frigate", facts("bob", "tablet")) == "frigate_proxy"
-    assert check("paseo", facts()) == "passthrough"
-    assert check("paseo", facts("bob")) is None
-    assert check("paseo", dict(facts(), organization=[])) is None
-    assert check("vikunja", facts(fingerprint="a" * 64)) is None
-    assert check("vikunja", facts()) == "vikunja"
-    assert check("frigate", None, "/api/metrics") == "frigate_proxy"
-    for path in ("/", "/api/metrics/", "/api/metrics?x=1"):
-        assert check("frigate", None, path) is None
-    assert engine.decide("", "frigate.example.test", "/", facts()) is None
-    assert engine.decide("unknown", "frigate.example.test", "/", facts()) is None
-    assert engine.decide("frigate", "shell.example.test", "/", facts()) is None
-
-def test_move_public_rule_without_code_change(tmp_path):
-    for file in SAMPLES.glob("*.yaml"):
-        (tmp_path / file.name).write_bytes(file.read_bytes())
-    target = tmp_path / "20-apps.yaml"
-    doc = yaml.safe_load(target.read_text())
-    apps = doc["applications"]
-    apps["paseo"]["rules"].append(apps["frigate"]["rules"].pop(0))
-    apps["frigate"]["rules"].reverse()
-    target.write_text(yaml.safe_dump(doc))
-    engine = Engine(tmp_path)
-    assert engine.decide("frigate", "frigate.example.test", "/api/metrics", None) is None
-    assert engine.decide("paseo", "shell.example.test", "/api/metrics", None) == "passthrough"
-    assert engine.decide("frigate", "frigate.example.test", "/", facts(device="tablet")) is None
-
-@pytest.mark.parametrize("selector", [{"device": ["tablet"]}, {"uid": []},
-    {"uid": ['x");']}, {"typo": ["bob"]}, {"sha256": ["abc"]}])
-def test_bad_selector_rejected(selector):
-    from envoy_authz.policy_files import Rule
-    with pytest.raises(ValueError):
-        Rule(id="bad", effect="permit", match=selector)
-```
-
-- [ ] **Step 3: Run** `poetry run pytest tests/unit/test_policy.py`. Expect a missing Engine.
-- [ ] **Step 4: Compile only validated fields and literals.** Use the UID as principal and expand group membership into a set of names. No implied UID comparisons in Python grant access. Bind host and resource in every Cedar rule. Keep the whole path from Envoy for exact comparisons. The public principal has empty attribute sets. The verified flag prevents anonymous matches on any authenticated rule.
-
-```python
-import json
-import logging
-import re
-from pathlib import Path
-from cedarpy import PolicySet, is_authorized, validate_policies
-from .policy_facts import FIELDS
-from .policy_files import read_bundle
-
-LOG = logging.getLogger(__name__)
-SCHEMA = """
-entity User;
-entity App;
-action "access" appliesTo {
-    principal: [User], resource: [App],
-    context: {verified: Bool, host: String, path: String,
-""" + ", ".join(f"{field}: Set<String>" for field in FIELDS) + "}};"
-
-def compile_rule(name, app, rule):
-    clauses = [f"context.host == {json.dumps(app.host)}"]
-    if not rule.public:
-        clauses.append("context.verified")
-    if rule.path is not None:
-        clauses.append(f"context.path == {json.dumps(rule.path)}")
-    for field, values in sorted(rule.match.items()):
-        clauses.append(f"context.{field}.containsAny({json.dumps(values)})")
-    return (
-        f'@id("{rule.id}") {rule.effect}(principal, action == Action::"access", '
-        f'resource == App::"{name}") when {{ ' + " && ".join(clauses) + " };"
-    )
-
-class Engine:
-    def __init__(self, directory: Path):
-        bundle, self.digest = read_bundle(directory)
-        self.apps = bundle.applications
-        self.groups = bundle.groups
-        source = "\n".join(compile_rule(name, app, rule)
-                           for name, app in self.apps.items() for rule in app.rules)
-        checked = validate_policies(source, SCHEMA)
-        if not checked.validation_passed:
-            raise ValueError([str(e) for e in checked.errors])
-        self.policies = PolicySet.from_str(source)
-
-    def decide(self, name, host, path, facts):
-        app = self.apps.get(name)
-        authority = re.fullmatch(r"([a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?", host)
-        if app is None or not authority:
-            return None
-        if authority[2] and not 1 <= int(authority[2]) <= 65535:
-            return None
-        uid = facts["uid"][0] if facts else "anonymous"
-        context = {key: [] for key in FIELDS}
-        if facts:
-            context.update(facts)
-            context["group"] = [g for g, members in self.groups.items() if uid in members]
-        context.update(verified=bool(facts), host=authority[1].lower(), path=path)
-        request = {
-            "principal": {"type": "User", "id": uid},
-            "action": {"type": "Action", "id": "access"},
-            "resource": {"type": "App", "id": name},
-            "context": context,
-        }
-        try:
-            result = is_authorized(request, self.policies, [])
-        except Exception:
-            LOG.exception("Cedar evaluation failed for %s", name)
-            return None
-        if result.diagnostics.errors:
-            LOG.error("Cedar evaluation errors for %s", name)
-            return None
-        return app.response if result.allowed else None
-
-if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("directory", type=Path)
-    engine = Engine(parser.parse_args().directory)
-    print(engine.digest, *sorted(engine.apps))
-```
-
-- [ ] **Step 5: Verify the error path.** Append to `tests/unit/test_policy.py`. Cedar can return an allow alongside evaluation errors. Treat that as a failed check.
-
-```python
-def test_diagnostics_veto_allow(monkeypatch):
-    from types import SimpleNamespace
-    result = SimpleNamespace(allowed=True, diagnostics=SimpleNamespace(errors=["bad expression"]))
-    monkeypatch.setattr("envoy_authz.policy.is_authorized", lambda *args: result)
-    assert Engine(SAMPLES).decide("paseo", "shell.example.test", "/", facts()) is None
-```
-
+- [ ] **Step 2: Specify the behavior.** Use the [policy fixtures](../../../tests/fixtures/policy.d/) and synthetic certificate facts in [test_policy.py](../../../tests/unit/test_policy.py). Verify UID, device, group and fingerprint matches, both rule orders for a matching forbid, and the exact raw metrics path. Move the public rule between applications and rerun the same requests to prove the policy alone changes access.
+- [ ] **Step 3: Test hostname selection.** Run `poetry run pytest tests/unit/test_policy.py`. The engine takes the authority, raw path and verified facts. Expect missing hosts, unknown hosts, malformed authorities, leading-zero ports and ports outside 1–65535 to deny. Check that mixed case and valid ports select the same application. Duplicate policy hosts must fail startup.
+- [ ] **Step 4: Compile and index once.** In [policy.py](../../../envoy_authz/policy.py), index each validated host by its lowercase DNS name. Use the matching YAML application name as the Cedar resource ID. Compile only validated fields and literals. Use the UID as principal and expand group membership into a set of names. Keep the full raw path for exact comparisons. The public principal has empty attribute sets. Require verification on every authenticated rule. Validate the generated policies against the Cedar schema before serving.
+- [ ] **Step 5: Verify the error path.** Exercise Cedar exceptions and a result with both an allow and diagnostic errors. Both must deny. Verify unmatched requests, unknown hosts and empty rule sets cannot select a response.
 - [ ] **Step 6: Run** `poetry run pytest tests/unit/test_policy*.py -v` and `poetry run python -m envoy_authz.policy tests/fixtures/policy.d`. Expect green and a SHA-256 digest followed by `frigate paseo vikunja`, without CA material, a server or provider secrets.
 - [ ] **Step 7: Commit** `git add pyproject.toml poetry.lock envoy_authz/policy.py tests/unit/test_policy.py && git commit -m "feat: compile application ACLs into a single Cedar decision"`.
 
@@ -502,7 +358,7 @@ def test_diagnostics_veto_allow(monkeypatch):
 
 **Files:** Modify `envoy_authz/config.py`, `envoy_authz/grpc_service.py`, `tests/conftest.py`, `tests/unit/test_check.py`, `tests/unit/test_grpc_span.py`, `tests/integration/test_check.py`. Create `tests/unit/test_policy_check.py`. Keep `envoy_authz/__main__.py` lifecycle and `envoy_authz/federator/` protocol implementations.
 
-- [ ] **Step 1: Build a test-only deployment policy.** In `tests/conftest.py`, add `import yaml` with the third-party imports, add the following fixture, take `service_policy` in `ha_config` and pass `policy_dir=str(service_policy)` and `frigate_proxy_host="frigate.apps.somemissing.info"` to its Settings. Use an explicit test host map in `check_request._build` immediately after setting the host. Directly clear the map in missing-context tests. The real server must never infer the application from a header or the host.
+- [ ] **Step 1: Build a test-only deployment policy.** In `tests/conftest.py`, add `import yaml` with the third-party imports, add the following fixture, take `service_policy` in `ha_config` and pass `policy_dir=str(service_policy)` and `frigate_proxy_host="frigate.apps.somemissing.info"` to its Settings. Build requests with the normal Envoy HTTP authority and no application context.
 
 ```python
 TEST_APPS = {
@@ -529,64 +385,9 @@ def service_policy(tmp_path_factory):
     return root
 ```
 
-```python
-if host in TEST_APPS:
-    request.attributes.context_extensions["application"] = TEST_APPS[host][0]
-```
+- [ ] **Step 2: Write end-to-end gate regressions.** Exercise [AuthorizationService.Check](../../../envoy_authz/grpc_service.py) using real test certificates. Verify a known hostname works without context. Supply conflicting context, application and forwarded-host headers and verify the same response profile. An unknown host must always deny even if a header names a permitted application. Removing the public rule must close metrics. A forbidden device must fail before federation, including with a cached bearer.
 
-- [ ] **Step 2: Write end-to-end gate regressions.** Test through `Check` with real certs. A missing rule, a mismatched application, a spoofed HTTP header or a denied device must never produce a secret, a bearer, a bootstrap page or an OAuth redirect.
-
-```python
-from dataclasses import replace
-import pytest
-import yaml
-from google.rpc import code_pb2
-from envoy_authz.grpc_service import AuthorizationService
-
-def test_no_builtin_metrics_exception(ha_config, check_request, service_policy, tmp_path):
-    doc = yaml.safe_load((service_policy / "service.yaml").read_text())
-    doc["applications"]["frigate"]["rules"].pop()
-    (tmp_path / "local.yaml").write_text(yaml.safe_dump(doc))
-    settings = ha_config.settings.model_copy(update={"policy_dir": str(tmp_path)})
-    service = AuthorizationService(replace(ha_config, settings=settings))
-    req = check_request(host="frigate.apps.somemissing.info", path="/api/metrics")
-    assert service.Check(req, None).denied_response.status.code == 403
-
-@pytest.mark.parametrize("app", ["", "missing", "other"])
-def test_no_header_or_host_fallback(ha_config, check_request, trusted_client_cert_pem, app):
-    req = check_request(host="frigate.apps.somemissing.info", path="/",
-                        client_cert_pem=trusted_client_cert_pem, headers={"application": "frigate"})
-    req.attributes.context_extensions.clear()
-    if app:
-        req.attributes.context_extensions["application"] = app
-    resp = AuthorizationService(ha_config).Check(req, None)
-    assert resp.status.code == code_pb2.PERMISSION_DENIED
-    assert not resp.HasField("ok_response")
-
-@pytest.mark.parametrize("path", ["/api/v1", "/", "/oauth/authorize", "/api/v1/oauth/token"])
-def test_device_denied_before_federation(grpc_servicer, trusted_client_cert_other_device_pem,
-                                         tmp_path, monkeypatch, path):
-    root = tmp_path / "policy.d"
-    doc = yaml.safe_load((root / "fed.yaml").read_text())
-    doc["applications"]["vikunja"]["rules"].append({
-        "id": "tablet", "effect": "forbid", "match": {"uid": ["nick"], "device": ["nick-ipad"]}
-    })
-    (root / "fed.yaml").write_text(yaml.safe_dump(doc))
-    from envoy_authz.policy import Engine
-    svc = grpc_servicer.servicer
-    svc._policy = Engine(root)
-    def unexpected(*args, **kwargs):
-        pytest.fail("federation ran before policy")
-    monkeypatch.setattr(svc, "_federate", unexpected)
-    req = grpc_servicer.check_request(host="vikunja.example.com", path=path,
-        client_cert_pem=trusted_client_cert_other_device_pem, bearer="existing")
-    assert svc.Check(req, None).denied_response.status.code == 403
-
-def test_invalid_bundle_prevents_registration(ha_config, tmp_path):
-    settings = ha_config.settings.model_copy(update={"policy_dir": str(tmp_path)})
-    with pytest.raises(ValueError, match="no applications"):
-        AuthorizationService(replace(ha_config, settings=settings))
-```
+Cover these cases in [test_policy_check.py](../../../tests/unit/test_policy_check.py). Keep the original federation fixture intact and load a fresh service with a per-device forbid. Make the test fail if the federation handler runs.
 
 - [ ] **Step 3: Run** `poetry run pytest tests/unit/test_policy_check.py -x`. Expect the old metrics exception to allow or the new configuration fields to be missing.
 - [ ] **Step 4: Wire startup before readiness.** Add these Settings fields. The proxy host is an independent limit on the destination of a credential. It cannot authorize any request. Give `AuthorizationService.__init__` the code below after `self._config = config`. Construction happens once inside `register_services`, after provider setup and before `server.start()`. Avoid loading twice via `load_config()`, called by both main and lifespan.
@@ -636,58 +437,7 @@ settings = ha_config.settings.model_copy(update={"providers_file": str(p), "poli
 servicer = AuthorizationService(replace(ha_config, settings=settings))
 ```
 
-- [ ] **Step 5: Replace the authorization branch, including the bypass.** In `grpc_service.py` remove `FRIGATE_HOST`. Keep the new imports with existing module imports, above `logger`. Preserve header redaction and the existing verify call. Replace the code from `# Figure out if a request should be allowed` through the end of `Check` with the following. Move the old 403 response constructor into module function `_forbidden`. Change `_record_span`'s `frigate_bypass: bool` argument to `application: str, public_access: bool` and its old bypass attribute to `span.set_attribute("authz.application", application)` and `span.set_attribute("authz.public_access", public_access)`. Only emit known app IDs. Retain best-effort identity telemetry and treat `authz.allowed` as the access decision, distinct from later protocol responses.
-
-```python
-        http = request.attributes.request.http
-        name = request.attributes.context_extensions.get("application", "")
-        response = None
-        if not raw_certificate or client_cert is not None:
-            try:
-                facts = (certificate_facts(client_cert, self._config.settings.device_domain)
-                         if client_cert is not None else None)
-            except ValueError:
-                logger.warning("Rejected invalid certificate identity", exc_info=True)
-            else:
-                response = self._policy.decide(name, http.host, path, facts)
-        _record_span(allowed=response is not None, host=http.host, path=path,
-                     application=name if name in self._policy.apps else "",
-                     public_access=response is not None and client_cert is None,
-                     client_cert=client_cert)
-        if response is None:
-            return _forbidden()
-        identity = None
-        if client_cert is not None:
-            try:
-                identity = parse_client_identity(client_cert)
-            except Exception:
-                logger.exception("Failed to parse client identity")
-        logger.info("✓ Authorized", extra={"identity": identity.model_dump(exclude_none=True)}
-                    if identity else {})
-        if response == "vikunja":
-            return self._federate(request, client_cert, identity, headers, path)
-        if response == "frigate_proxy":
-            return _ok([HeaderValueOption(header=HeaderValue(
-                key="X-Proxy-Secret", value=self._config.frigate_proxy_secret))])
-        if response == "passthrough":
-            return _ok([])
-        return _forbidden()
-```
-
-```python
-def _forbidden():
-    return external_auth_pb2.CheckResponse(
-        status=status_pb2.Status(code=code_pb2.PERMISSION_DENIED),
-        denied_response=external_auth_pb2.DeniedHttpResponse(
-            status=http_status_pb2.HttpStatus(code=http_status_pb2.StatusCode.Forbidden),
-            body='{"error": "Unauthorized"}'))
-
-def _ok(headers):
-    return external_auth_pb2.CheckResponse(
-        status=status_pb2.Status(code=code_pb2.OK),
-        ok_response=external_auth_pb2.OkHttpResponse(headers=headers))
-```
-
+- [ ] **Step 5: Replace the authorization branch, including the bypass.** Remove `FRIGATE_HOST` and hardcoded path grants from `grpc_service.py`. Verify any supplied leaf and extract facts. A failure must deny even on public paths. Use only `attributes.request.http.host` to find the application. Pass the raw path and verified facts or anonymous state into policy. Deny without credentials on any failure. Dispatch a permit through the matching response profile. Record the policy decision, known application name and anonymous access flag on the span. Omit query strings from telemetry and redact sensitive headers.
 - [ ] **Step 6: Extract the existing federation block mechanically.** Start the following method immediately before `_maybe_app_oauth`. Move the existing block starting at the `try` around `derive_subject(client_cert, identity)` through the `allowed-through-client-bearer` log (original lines 248–371) into it, dedented by eight spaces. End the method with `return _ok(return_headers)`. Preserve OAuth interception, callbacks, bootstrap, cache, token handling and 401/503 semantics. Keep `provider_for_host` exclusively as a startup credential destination check. No branch may call the handler from a denied request.
 
 ```python
@@ -732,14 +482,9 @@ assert attrs["authz.application"] == "example"
 
 - [ ] **Step 1: Add a contract test to `tests/unit/test_policy.py`.** Run `poetry run pytest tests/unit/test_policy.py -k compose` and expect the missing examples directory.
 
-```python
-def test_compose_policy():
-    engine = Engine(Path(__file__).parents[2] / "examples/policy.d")
-    assert engine.decide("vikunja", "vikunja.local", "/", facts()) == "vikunja"
-    assert engine.decide("vikunja", "vikunja.local", "/", None) is None
-```
+Verify the example permits the sample UID at `vikunja.local`, denies anonymous access, and works without context extensions.
 
-- [ ] **Step 2: Write the local fixture.** Use an operator-supplied UID that matches the test certificate when running Compose. In `tests/integration/test_integration_vikunja.py` add `request.attributes.context_extensions["application"] = "vikunja"` beside the host assignment. Append `- ./examples/policy.d:/etc/envoy-authz/policy.d:ro` to the federator's existing Compose volumes.
+- [ ] **Step 2: Write the local fixture.** Use an operator-supplied UID that matches the test certificate when running Compose. Set the test request's host to `vikunja.local`. Append `- ./examples/policy.d:/etc/envoy-authz/policy.d:ro` to the federator's existing Compose volumes.
 
 ```yaml
 version: 1
@@ -753,7 +498,7 @@ applications:
         match: {uid: [alice]}
 ```
 
-- [ ] **Step 3: Keep the example Kubernetes manifest self-contained.** Add this ConfigMap to `k8s.yaml` in the example Deployment's namespace. Append `{name: acl, mountPath: /etc/envoy-authz/policy.d, readOnly: true}` to its container's `volumeMounts` and `{name: acl, configMap: {name: example-acl}}` to the pod's `volumes`. Show the corresponding HTTPProxy context in README. Never package sample grants as image defaults.
+- [ ] **Step 3: Keep the example Kubernetes manifest self-contained.** Add this ConfigMap to `k8s.yaml` in the example Deployment's namespace. Append `{name: acl, mountPath: /etc/envoy-authz/policy.d, readOnly: true}` to its container's `volumeMounts` and `{name: acl, configMap: {name: example-acl}}` to the pod's `volumes`. Show the corresponding HTTPProxy FQDN and extension reference in README. Never package sample grants as image defaults.
 
 ```yaml
 apiVersion: v1
@@ -776,14 +521,14 @@ data:
 
 > Set POLICY_DIR to a read-only directory of version 1 YAML files. The default is /etc/envoy-authz/policy.d. DEVICE_DOMAIN defaults to ha.apps.somemissing.info. FRIGATE_PROXY_HOST must equal the configured destination for the proxy secret. Missing policy stops startup. Restart the service after replacing the full policy set.
 >
-> Each protected HTTPProxy supplies an application ID through authorization.authPolicy.context.application. Cedar evaluates every request before federation, including requests carrying a cached bearer. A passthrough response preserves the client's credentials. The vikunja response requires a bound provider. Federation and policy permissions remain independent.
+> The request hostname selects a unique application from policy. Cedar evaluates every request before federation, including requests carrying a cached bearer. A passthrough response preserves the client's credentials. The vikunja response requires a bound provider. Federation and policy permissions remain independent.
 
 - [ ] **Step 5: Run** `poetry run ruff check --fix envoy_authz/policy*.py tests/unit/test_policy*.py envoy_authz/grpc_service.py tests/conftest.py`, `poetry run ruff format envoy_authz/policy*.py tests/unit/test_policy*.py envoy_authz/grpc_service.py tests/conftest.py`, `poetry run ruff check .`, `poetry run pytest`, `docker compose -f docker-compose.vikunja.yml config --quiet` and `docker build -t python-envoy-authz:policy-check .`. Expect green, with the operator-supplied live Vikunja test skipped unless configured. Run `docker run --rm --entrypoint python python-envoy-authz:policy-check -c 'import cedarpy'` to prove the deployed Python ABI can load the extension.
 - [ ] **Step 6: Commit** `git add README.md docs/federation.md docker-compose.vikunja.yml tests/integration/test_integration_vikunja.py k8s.yaml examples/policy.d/tasks.yaml tests/unit/test_policy.py && git commit -m "docs: exercise policy-based routing in local deployments"`. Include formatting changes in their owning commits.
 
-### Task 6: Stage the real Contour bindings and immutable projected policy
+### Task 6: Check existing Contour hosts and stage the immutable projected policy
 
-**Files:** Work in `$INFRA` for these commits. Modify `python-envoy-authz.yaml` and the seven files below. Create `python-envoy-authz-policies.yaml`. The root app consumes top-level Kubernetes resources. Papra has its own Argo Application. Do not place bare policy YAML in either Argo source directory. Use YAML strings inside ConfigMaps in `projectcontour`, including for apps in other namespaces.
+**Files:** Work in `$INFRA` for these commits. Modify `python-envoy-authz.yaml` and inspect the seven HTTPProxies below. Leave their configuration unchanged. Create `python-envoy-authz-policies.yaml`. The root app consumes top-level Kubernetes resources. Papra has its own Argo Application. Do not place bare policy YAML in either Argo source directory. Use YAML strings inside ConfigMaps in `projectcontour`, including for apps in other namespaces.
 
 | HTTPProxy source | application | host | response |
 |---|---|---|---|
@@ -795,76 +540,7 @@ data:
 | `snappymail.yaml` | snappymail | mail.apps.somemissing.info | passthrough |
 | `selfoss.yaml` | selfoss | rss.nickv.me | passthrough |
 
-- [ ] **Step 1: Add a local cross-repository preflight.** Create `scripts/check_policy_mount.py` in the Python repository. Use the real loader on the exact projected data. Fail on missing or colliding paths, ignored or overridden context, incomplete bindings or unapproved destination changes. This runs locally with both checkouts. The infra repo's schema validator cannot inspect YAML strings inside ConfigMaps.
-
-```python
-import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import yaml
-from envoy_authz.policy import Engine
-
-root = Path(sys.argv[1])
-
-def documents(file):
-    return [d for d in yaml.safe_load_all(file.read_text()) if isinstance(d, dict)]
-
-def require(ok, label):
-    if not ok:
-        raise ValueError(label)
-
-deployment, = [d for d in documents(root / "python-envoy-authz.yaml")
-               if d["kind"] == "Deployment" and d["metadata"]["name"] == "python-envoy-authz"]
-pod = deployment["spec"]["template"]["spec"]
-container, = [c for c in pod["containers"] if c["name"] == "python-envoy-authz"]
-env = {e["name"]: e.get("value") for e in container["env"]}
-mount, = [m for m in container["volumeMounts"] if m["mountPath"] == env["POLICY_DIR"]]
-require(mount.get("readOnly") and "subPath" not in mount, "require read-only directory")
-volume, = [v for v in pod["volumes"] if v["name"] == mount["name"]]
-maps = {}
-for cm in documents(root / "python-envoy-authz-policies.yaml"):
-    name = cm["metadata"]["name"]
-    require(cm["kind"] == "ConfigMap" and cm["metadata"]["namespace"] == "projectcontour"
-            and cm.get("immutable") and name not in maps, name)
-    maps[name] = cm["data"]
-with TemporaryDirectory() as directory:
-    for source in volume["projected"]["sources"]:
-        ref = source["configMap"]
-        require(not ref.get("optional"), "policy source must be required")
-        data = maps[ref["name"]]
-        require({i["key"] for i in ref["items"]} == set(data), "unmounted key")
-        for item in ref["items"]:
-            path = item["path"]
-            require(Path(path).name == path and not path.startswith("."), "unsafe path")
-            with (Path(directory) / path).open("x") as stream:
-                stream.write(data[item["key"]])
-    engine = Engine(Path(directory))
-bindings = {}
-for file in [*root.glob("*.yaml"), root / "papra/proxy.yaml"]:
-    if "python-envoy-authz" not in file.read_text():
-        continue
-    for resource in documents(file):
-        if resource.get("kind") != "HTTPProxy":
-            continue
-        spec = resource["spec"]
-        virtual = spec.get("virtualhost", {})
-        auth = virtual.get("authorization", {})
-        if auth.get("extensionRef", {}).get("name") != "python-envoy-authz":
-            continue
-        policy = auth["authPolicy"]
-        name = policy["context"]["application"]
-        require(auth["extensionRef"]["namespace"] == "projectcontour" and
-                not auth.get("failOpen") and not policy.get("disabled"), file)
-        require("clientValidation" in virtual["tls"] and not spec.get("includes"), file)
-        require(all(not r.get("authPolicy") for r in spec["routes"]), file)
-        require(name not in bindings, file)
-        bindings[name] = virtual["fqdn"]
-require(bindings == {n: a.host for n, a in engine.apps.items()}, "proxy drift")
-require({k: a.response for k, a in engine.apps.items() if a.response != "passthrough"}
-        == {"frigate": "frigate_proxy", "vikunja": "vikunja"}, "unexpected response handler")
-require(env["FRIGATE_PROXY_HOST"] == bindings["frigate"], "credential destination")
-print(engine.digest, *sorted(bindings))
-```
+- [ ] **Step 1: Add a local cross-repository preflight.** In [check_policy_mount.py](../../../scripts/check_policy_mount.py), reconstruct the required, read-only projection from the Deployment and immutable ConfigMaps. Reject unsafe paths, duplicate projected filenames, optional sources, missing keys and unmounted data. Load the reconstructed directory with the production engine. Compare its hostnames to the unique FQDNs of all HTTPProxies using this extension, including nested manifests. Reject missing or extra hosts, disabled authorization, fail-open configuration and missing TLS client validation. Confirm both credential destinations independently. Print the digest and sorted policy names.
 
 Run from the Python repository. Format and lint the new preflight before committing.
 
@@ -877,18 +553,7 @@ poetry run python -m scripts.check_policy_mount "$INFRA"
 
 Expect failure on missing `POLICY_DIR` before staging. Use safe loading for Kubernetes documents and the stricter application loader for their policy payloads.
 
-- [ ] **Step 2: Add context to each existing `spec.virtualhost.authorization`.** Set the ID from the table. Leave extensionRef, TLS, optional certificate flags, Vikunja's `withRequestBody`, routes, WebSockets and timeouts intact. This is the full authorization block for Frigate.
-
-```yaml
-authorization:
-  extensionRef:
-    name: python-envoy-authz
-    namespace: projectcontour
-  failOpen: false
-  authPolicy:
-    context:
-      application: frigate
-```
+- [ ] **Step 2: Verify existing proxies.** Keep the extension references, TLS client validation, optional certificate settings, Vikunja body forwarding, routes, WebSockets and timeouts intact. The hostname is the only application selector. No application metadata needs to be copied to a proxy.
 
 - [ ] **Step 3: Prepare the initial access matrix for review.** Compare the intended grants against `homelab-pki/tofu/locals.tf`. Obtain the actual user/device-to-app assignments before activating enforcement. Do not infer an administrator, automatically grant all issued devices every application, or turn the test users into live accounts. Keep grants in one reviewed place. Preserve the exact public rule. Use this closed staging configuration until the intended grants are inserted. An app with no approved grants stays explicitly closed.
 
@@ -932,6 +597,7 @@ env:
   - {name: POLICY_DIR, value: /etc/envoy-authz/policy.d}
   - {name: DEVICE_DOMAIN, value: ha.apps.somemissing.info}
   - {name: FRIGATE_PROXY_HOST, value: frigate.apps.somemissing.info}
+  - {name: VIKUNJA_HOST, value: vikunja.apps.somemissing.info}
 volumeMounts:
   - {name: policy, mountPath: /etc/envoy-authz/policy.d, readOnly: true}
 volumes:
@@ -948,15 +614,13 @@ volumes:
             items: [{key: integrations.yaml, path: 20-integrations.yaml}]
 ```
 
-- [ ] **Step 5: Verify the projection and its failure cases before merging.** Run `poetry run python -m scripts.check_policy_mount "$INFRA"` and `(cd "$INFRA" && bash .ci/validate.sh)`. Expect a digest, seven matching application IDs, then clean manifest validation. In a temporary copy change both paths to `10-standard.yaml`, omit a key, and remove a context one at a time. Expect a nonzero exit in each case. Compare the actual grants to a reviewed allow/deny table including at least one case per app. The preflight validates wiring, not the human access decision.
-- [ ] **Step 6: Commit separately.** In this repository run `git add scripts/check_policy_mount.py && git commit -m "test: check projected ACLs against Contour bindings"`. In the infra repository stage only the following paths, with the old image digest still pinned.
+- [ ] **Step 5: Verify the projection and its failure cases before merging.** Run `poetry run python -m scripts.check_policy_mount "$INFRA"` and `(cd "$INFRA" && bash .ci/validate.sh)`. Expect a digest, seven matching hostnames, then clean manifest validation. In a temporary copy change both paths to `10-standard.yaml`, omit a key, and change a protected FQDN one at a time. Expect a nonzero exit in each case. Compare the actual grants to a reviewed allow/deny table including at least one case per app. The preflight validates wiring, not the human access decision.
+- [ ] **Step 6: Commit separately.** In this repository run `git add scripts/check_policy_mount.py tests/unit/test_policy_mount.py && git commit -m "test: check projected ACLs against Contour bindings"`. In the infra repository stage only the following paths, with the old image digest still pinned.
 
 ```bash
 cd "$INFRA"
-git add python-envoy-authz.yaml python-envoy-authz-policies.yaml proxy_homeassistant.yaml \
-  proxy_frigate_apps_somemissing_info.yaml proxy_vikunja_apps_somemissing_info.yaml \
-  proxy_paseo_apps_somemissing_info.yaml papra/proxy.yaml snappymail.yaml selfoss.yaml
-git commit -m "feat: stage application identities and projected access policies"
+git add python-envoy-authz.yaml python-envoy-authz-policies.yaml
+git commit -m "feat: stage projected access policies for protected hosts"
 ```
 
 ### Task 7: Activate, verify both replicas and rehearse rollback
@@ -976,8 +640,8 @@ kubectl -n projectcontour logs -l app=python-envoy-authz --prefix --tail=-1 | gr
 ```
 
 - [ ] **Step 5: Prove outcomes.** Use approved test clients against Contour and correlate requests to each serving pod. Check an allowed and denied device sharing a UID, an excluded fingerprint alongside a renewed leaf, and permitted passthrough without header mutation. Check Frigate metrics without a cert, adjacent path rejection and normal authenticated access. Confirm Vikunja browser bootstrap, callback and API access, then deny the same device with a cached bearer and confirm 403 without federation. For mandatory TLS clients, missing certs can fail at the TLS handshake before gRPC. Check that no policy author can disable authorization on a route unnoticed in preflight.
-- [ ] **Step 6: Rehearse failure and recovery in staging.** A malformed file must prevent the new pod from serving. A missing non-optional key must prevent mounting. Revert the Deployment references to the last known-good ConfigMap names, preserve context and keep the enforcing image. Repeat the digest and access checks. On first activation a rollback to the old image restores broad certificate-only admission. Prefer fixing the policy or temporarily closing the affected route if that would expose restricted apps.
+- [ ] **Step 6: Rehearse failure and recovery in staging.** A malformed file must prevent the new pod from serving. A missing non-optional key must prevent mounting. Revert the Deployment references to the last known-good ConfigMap names, keep the enforcing image. Repeat the digest and access checks. On first activation a rollback to the old image restores broad certificate-only admission. Prefer fixing the policy or temporarily closing the affected route if that would expose restricted apps.
 
 ## Completion criteria
 
-All seven application identities and the public exception are visible in Git. Adding a passthrough application or changing an access grant requires only configuration. No hardcoded host/path branch or successful certificate verification alone can produce an allow. Missing policy, unknown selectors, credential destination drift, missing application identity and Cedar errors fail closed. A policy-only change alters a real Check result in the tests. The actual grants, runtime image, Argo sync, per-pod verification and revocation status are recorded separately from the example fixtures.
+All seven protected hostnames and the public exception are visible in Git. Adding a passthrough application or changing an access grant requires only configuration. No hardcoded host/path branch or successful certificate verification alone can produce an allow. Missing policy, unknown selectors, credential destination drift, missing or unknown host and Cedar errors fail closed. A policy-only change alters a real Check result in the tests. The actual grants, runtime image, Argo sync, per-pod verification and revocation status are recorded separately from the example fixtures.

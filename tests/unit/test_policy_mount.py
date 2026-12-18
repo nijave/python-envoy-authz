@@ -90,23 +90,19 @@ def deployment(env, sources):
 
 def proxy(
     fqdn,
-    application,
     *,
-    context=True,
-    fail_open=False,
-    route_auth=False,
+    fail_open=None,
+    route_disabled=False,
     client_validation=True,
     namespace="projectcontour",
 ):
-    auth = {
-        "extensionRef": {"name": "python-envoy-authz", "namespace": namespace},
-        "failOpen": fail_open,
-    }
-    if context:
-        auth["authPolicy"] = {"context": {"application": application}}
+    """fail_open=None omits the key (Contour defaults it to false)."""
+    auth = {"extensionRef": {"name": "python-envoy-authz", "namespace": namespace}}
+    if fail_open is not None:
+        auth["failOpen"] = fail_open
     routes = (
-        [{"authPolicy": {"context": {"application": application}}}]
-        if route_auth
+        [{"authPolicy": {"disabled": True}}]
+        if route_disabled
         else [{"services": [{"name": "backend", "port": 80}]}]
     )
     virtualhost = {"fqdn": fqdn, "authorization": auth}
@@ -142,15 +138,15 @@ def stage(tmp_path, *, env=ENV, sources=None, maps=None, proxies=None):
         proxies
         if proxies is not None
         else [
-            proxy("frigate.example.test", "frigate"),
-            proxy("tasks.example.test", "tasks"),
+            proxy("frigate.example.test"),
+            proxy("tasks.example.test"),
         ]
     ):
         (tmp_path / f"proxy-{i}.yaml").write_text(yaml.safe_dump(doc))
     return tmp_path
 
 
-def test_stage_passes_with_digest_and_bindings(tmp_path):
+def test_stage_passes_with_digest_and_app_names(tmp_path):
     summary = check(stage(tmp_path)).split()
     assert re.fullmatch(r"[0-9a-f]{64}", summary[0])
     assert summary[1:] == ["frigate", "tasks"]
@@ -162,10 +158,17 @@ def test_missing_policy_dir_env(tmp_path):
         check(stage(tmp_path, env=env))
 
 
-def test_missing_application_context(tmp_path):
-    doc = proxy("tasks.example.test", "tasks", context=False)
-    with pytest.raises(PolicyMountError, match="context"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+def test_conflicting_application_context_ignored(tmp_path):
+    doc = proxy("tasks.example.test")
+    for section in (
+        doc["spec"]["virtualhost"]["authorization"],
+        doc["spec"]["routes"][0],
+    ):
+        section["authPolicy"] = {"context": {"application": "frigate"}}
+    summary = check(
+        stage(tmp_path, proxies=[proxy("frigate.example.test"), doc])
+    ).split()
+    assert summary[1:] == ["frigate", "tasks"]
 
 
 def test_duplicate_projected_paths(tmp_path):
@@ -193,15 +196,51 @@ def test_unmounted_configmap_key(tmp_path):
 
 
 def test_route_auth_policy_bypass(tmp_path):
-    doc = proxy("tasks.example.test", "tasks", route_auth=True)
+    doc = proxy("tasks.example.test", route_disabled=True)
     with pytest.raises(PolicyMountError, match="route"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
 
 
-def test_binding_host_mismatch(tmp_path):
-    doc = proxy("other.example.test", "tasks")
-    with pytest.raises(PolicyMountError, match="drift"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+def test_virtualhost_authorization_disabled(tmp_path):
+    doc = proxy("tasks.example.test")
+    doc["spec"]["virtualhost"]["authorization"]["authPolicy"] = {"disabled": True}
+    with pytest.raises(PolicyMountError, match="disabled"):
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
+
+
+def test_extra_protected_host_rejected(tmp_path):
+    doc = proxy("other.example.test")
+    with pytest.raises(PolicyMountError, match="missing from policy"):
+        check(
+            stage(
+                tmp_path,
+                proxies=[
+                    proxy("frigate.example.test"),
+                    proxy("tasks.example.test"),
+                    doc,
+                ],
+            )
+        )
+
+
+def test_missing_policy_host_rejected(tmp_path):
+    with pytest.raises(PolicyMountError, match="no HTTPProxy for policy hosts"):
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test")]))
+
+
+def test_duplicate_protected_host_rejected(tmp_path):
+    dup = proxy("tasks.example.test")
+    with pytest.raises(PolicyMountError, match="duplicate protected host"):
+        check(
+            stage(
+                tmp_path,
+                proxies=[
+                    proxy("frigate.example.test"),
+                    proxy("tasks.example.test"),
+                    dup,
+                ],
+            )
+        )
 
 
 def test_credential_destination_mismatch(tmp_path):
@@ -211,9 +250,17 @@ def test_credential_destination_mismatch(tmp_path):
 
 
 def test_fail_open_rejected(tmp_path):
-    doc = proxy("tasks.example.test", "tasks", fail_open=True)
+    doc = proxy("tasks.example.test", fail_open=True)
     with pytest.raises(PolicyMountError, match="failOpen"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
+
+
+def test_explicit_fail_open_false_allowed(tmp_path):
+    doc = proxy("tasks.example.test", fail_open=False)
+    summary = check(
+        stage(tmp_path, proxies=[proxy("frigate.example.test"), doc])
+    ).split()
+    assert summary[1:] == ["frigate", "tasks"]
 
 
 def test_optional_source_rejected(tmp_path):
@@ -227,15 +274,15 @@ def test_optional_source_rejected(tmp_path):
 
 
 def test_missing_client_validation_rejected(tmp_path):
-    doc = proxy("tasks.example.test", "tasks", client_validation=False)
+    doc = proxy("tasks.example.test", client_validation=False)
     with pytest.raises(PolicyMountError, match="clientValidation"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
 
 
 def test_wrong_extension_namespace_rejected(tmp_path):
-    doc = proxy("tasks.example.test", "tasks", namespace="other")
+    doc = proxy("tasks.example.test", namespace="other")
     with pytest.raises(PolicyMountError, match="namespace"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
 
 
 def test_writable_mount_rejected(tmp_path):
@@ -273,13 +320,13 @@ def test_invalid_policy_payload_rejected(tmp_path):
         check(stage(tmp_path, maps=maps))
 
 
-def test_nested_application_context_is_required(tmp_path):
+def test_nested_proxy_host_is_detected(tmp_path):
     stage(tmp_path)
     nested = tmp_path / "new-app"
     nested.mkdir()
-    extra = proxy("extra.example.test", "extra", context=False)
+    extra = proxy("extra.example.test")
     (nested / "proxy.yml").write_text(yaml.safe_dump(extra))
-    with pytest.raises(PolicyMountError, match="missing application context"):
+    with pytest.raises(PolicyMountError, match="extra.example.test"):
         check(tmp_path)
 
 
@@ -292,10 +339,10 @@ def test_nested_application_context_is_required(tmp_path):
     ],
 )
 def test_client_validation_must_verify(tmp_path, tls):
-    doc = proxy("tasks.example.test", "tasks")
+    doc = proxy("tasks.example.test")
     doc["spec"]["virtualhost"]["tls"] = tls
     with pytest.raises(PolicyMountError, match="clientValidation"):
-        check(stage(tmp_path, proxies=[proxy("frigate.example.test", "frigate"), doc]))
+        check(stage(tmp_path, proxies=[proxy("frigate.example.test"), doc]))
 
 
 def test_federation_destination_mismatch(tmp_path):

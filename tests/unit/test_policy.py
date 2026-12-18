@@ -29,11 +29,13 @@ def engine():
 
 
 def decide(eng, app, who, path="/"):
-    return eng.decide(app, eng.apps[app].host, path, who)
+    """Decide via the app's registered host — the host is the only selector."""
+    return eng.decide(eng.apps[app].host, path, who).response
 
 
 def test_uid_device_and_certificate_grants_are_scoped_to_the_bound_application(engine):
-    assert decide(engine, "frigate", facts("bob")) == "frigate_proxy"
+    granted = engine.decide(engine.apps["frigate"].host, "/", facts("bob"))
+    assert (granted.name, granted.response) == ("frigate", "frigate_proxy")
     assert decide(engine, "frigate", facts("bob", "tablet")) == "frigate_proxy"
     assert decide(engine, "paseo", facts()) == "passthrough"
     assert decide(engine, "paseo", facts("bob")) is None
@@ -42,9 +44,10 @@ def test_uid_device_and_certificate_grants_are_scoped_to_the_bound_application(e
     assert decide(engine, "frigate", None, "/api/metrics") == "frigate_proxy"
     for path in ("/", "/api/metrics/", "/api/metrics?x=1"):
         assert decide(engine, "frigate", None, path) is None
-    assert engine.decide("", "frigate.example.test", "/", facts()) is None
-    assert engine.decide("unknown", "frigate.example.test", "/", facts()) is None
-    assert engine.decide("frigate", "shell.example.test", "/", facts()) is None
+    assert engine.decide("unknown.example.test", "/", facts()) == ("", None)
+    assert engine.decide("bad host", "/", facts()) == ("", None)
+    # The host alone selects the application and its internal name is kept.
+    assert engine.decide("shell.example.test", "/", facts()).name == "paseo"
 
 
 @pytest.mark.parametrize(
@@ -87,7 +90,7 @@ def test_matching_forbid_wins(engine, app, who):
     ],
 )
 def test_authority_host_and_port(engine, host, expected):
-    assert engine.decide("frigate", host, "/", facts()) == expected
+    assert engine.decide(host, "/", facts()).response == expected
 
 
 def build(tmp_path, apps, groups=None):
@@ -113,9 +116,9 @@ def test_anonymous_cannot_inherit(tmp_path, match):
         },
         {"ghost": ["anonymous"]},
     )
-    assert engine.decide("app", "app.example.test", "/", None) is None
+    assert engine.decide("app.example.test", "/", None) == ("app", None)
     assert (
-        engine.decide("app", "app.example.test", "/", facts("anonymous"))
+        engine.decide("app.example.test", "/", facts("anonymous")).response
         == "passthrough"
     )
 
@@ -130,15 +133,13 @@ def test_move_public_rule_without_code_change(tmp_path):
     apps["frigate"]["rules"].reverse()
     target.write_text(yaml.safe_dump(doc))
     engine = Engine(tmp_path)
-    assert (
-        engine.decide("frigate", "frigate.example.test", "/api/metrics", None) is None
+    assert engine.decide("frigate.example.test", "/api/metrics", None).response is None
+    assert engine.decide("shell.example.test", "/api/metrics", None) == (
+        "paseo",
+        "passthrough",
     )
     assert (
-        engine.decide("paseo", "shell.example.test", "/api/metrics", None)
-        == "passthrough"
-    )
-    assert (
-        engine.decide("frigate", "frigate.example.test", "/", facts(device="tablet"))
+        engine.decide("frigate.example.test", "/", facts(device="tablet")).response
         is None
     )
 
@@ -176,8 +177,8 @@ def test_diagnostics_veto_allow(monkeypatch, engine):
 
 def test_compose_policy():
     engine = Engine(Path(__file__).parents[2] / "examples/policy.d")
-    assert engine.decide("vikunja", "vikunja.local", "/", facts()) == "vikunja"
-    assert engine.decide("vikunja", "vikunja.local", "/", None) is None
+    assert engine.decide("vikunja.local", "/", facts()).response == "vikunja"
+    assert engine.decide("vikunja.local", "/", None).response is None
 
 
 def test_invalid_facts_cannot_become_anonymous_on_public_route(engine):

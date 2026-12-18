@@ -27,7 +27,7 @@ from .federator.session import CachedSession, SessionCache, get_bearer
 from .federator.store import create_authorization_code
 from .federator.subject import MissingUidError, Subject, derive_subject
 from .federator.vikunja import DownstreamError, VikunjaClient, callback_path
-from .policy import Engine
+from .policy import Decision, Engine
 from .policy_facts import certificate_facts
 
 logger = logging.getLogger(__name__)
@@ -232,13 +232,9 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
                 self._config.ha_ca_store,
             )
 
-        # Policy decides. The application ID comes from Contour's context only;
-        # it is never inferred from a header or the request host. A supplied
-        # certificate that fails verification or fact extraction denies here
-        # too (even on a public path): only an absent certificate is anonymous.
+        # Only an absent certificate can be anonymous, even for public rules.
         http = request.attributes.request.http
-        name = request.attributes.context_extensions.get("application", "")
-        response = None
+        decision = Decision()
         if not raw_certificate or client_cert is not None:
             try:
                 facts = (
@@ -249,12 +245,13 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             except ValueError:
                 logger.warning("Rejected invalid certificate identity", exc_info=True)
             else:
-                response = self._policy.decide(name, http.host, path, facts)
+                decision = self._policy.decide(http.host, path, facts)
+        response = decision.response
         _record_span(
             allowed=response is not None,
             host=http.host,
             path=log_path,
-            application=name if name in self._policy.apps else "",
+            application=decision.name,
             public_access=response is not None and client_cert is None,
             client_cert=client_cert,
         )

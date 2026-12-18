@@ -361,9 +361,8 @@ _CRL = _build_crl(_TRUSTED_CA_KEY, _TRUSTED_CA, [_REVOKED_CLIENT_CERT.serial_num
 
 
 # Explicit host → (application, response) map the test policy is built from.
-# The context_extensions side of this map is set in check_request._build so
-# requests look like Contour-supplied ones. The real server must never infer
-# the application from a header or the host.
+# The host alone selects the application: built requests carry no context
+# extension, and tests that set one prove it can never override the host.
 TEST_APPS = {
     "vikunja.example.com": ("vikunja", "vikunja"),
     "frigate.apps.somemissing.info": ("frigate", "frigate_proxy"),
@@ -479,8 +478,6 @@ def check_request():
     ):
         request = external_auth_pb2.CheckRequest()
         request.attributes.request.http.host = host
-        if host in TEST_APPS:
-            request.attributes.context_extensions["application"] = TEST_APPS[host][0]
         request.attributes.request.http.path = path
         if client_cert_pem is not None:
             # Envoy URL-encodes the cert PEM in source.certificate

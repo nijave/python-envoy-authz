@@ -1,13 +1,13 @@
 # python-envoy-authz
 
 This Envoy external authorization service checks each request against a Cedar
-policy compiled from YAML. Contour supplies the application ID. Envoy handles
-the TLS handshake and forwards the client certificate when one was presented.
+policy compiled from YAML. The request hostname selects the application.
+Envoy handles the TLS handshake and forwards any client certificate.
 The service verifies that certificate against the configured CA, clientAuth
 EKU and any configured CRL before evaluating policy.
 
 **Access defaults to denied.** A verified certificate alone grants nothing.
-A matching forbid overrides all permits. A missing application ID, wrong host,
+A matching forbid overrides all permits. A missing, malformed or unknown host,
 invalid certificate or evaluation error returns HTTP 403. Only a permit can
 trigger the application's configured response.
 
@@ -79,8 +79,13 @@ for valid names and selector formats.
 
 ## Contour and Kubernetes
 
-Add the application ID to each protected HTTPProxy's virtual host alongside
-its existing TLS client validation. This fragment matches the notes example.
+For a service already protected by this authorization extension, add a policy
+whose `host` matches the HTTPProxy's `spec.virtualhost.fqdn`. The YAML key
+(`notes` above) names the application in Cedar and telemetry. It only needs
+to appear in the policy. All routes on one hostname share that policy.
+
+For a new HTTPProxy, keep TLS client validation and point its virtual host
+at the extension. The relevant fragment for the notes example is
 
 ```yaml
 spec:
@@ -88,20 +93,18 @@ spec:
     fqdn: notes.example.test
     authorization:
       extensionRef: {name: python-envoy-authz, namespace: projectcontour}
-      failOpen: false
-      authPolicy:
-        context: {application: notes}
 ```
 
-Only Contour's context selects an application. The request host must also
-match after normalizing case and an optional port. Restrict the gRPC listener
-to trusted Envoy callers. The service relies on Envoy for proof of possession
-of the client key and for the route context.
+The service looks up Envoy's `attributes.request.http.host` after normalizing
+ASCII case and removing a valid optional port. It ignores application context
+and forwarded headers. Restrict the gRPC listener to trusted Envoy callers.
+Envoy handles proof of possession of the client key and reports the request
+authority.
 
 [k8s.yaml](k8s.yaml) is an example. For production, project versioned immutable
 ConfigMaps into one read-only directory. Give each key a unique filename, make
 all sources required and retain the last revision for rollback. Validate the
-projection and HTTPProxy bindings before changing the image. Compare the
+projection and protected hostnames before changing the image. Compare the
 preflight digest with the startup log on **every** replica after rollout.
 
 ```bash

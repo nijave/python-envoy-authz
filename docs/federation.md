@@ -26,8 +26,9 @@ id/access token — the diagram drops that return call for clarity.)
 Envoy authenticates the client during the TLS handshake and sends its
 URL-encoded certificate in `attributes.source.certificate`. Restrict access
 to the gRPC listener to trusted proxies. The service verifies the client
-certificate, extracts its UID and device, and evaluates Cedar with Contour's
-application ID, the host and the raw path. A denial returns HTTP 403 before
+certificate, extracts its UID and device, and uses the request
+hostname to find the application. Cedar checks its rules against the verified
+facts and the raw path. A denial returns HTTP 403 before
 the service uses any session or creates a login response.
 
 For an authorized Vikunja request, the service derives the subject from
@@ -315,7 +316,7 @@ The stack mounts `./examples/policy.d` read-only. Set `uid: [alice]` in
 `examples/policy.d/tasks.yaml` to your test certificate's subject USER_ID
 before starting the stack. The certificate needs the clientAuth EKU, one DNS
 SAN such as `laptop.ha.apps.somemissing.info` and an email SAN. The test
-sends the `vikunja` application ID and `vikunja.local` authority.
+uses the `vikunja.local` authority to select that application.
 
 ```bash
 RUN_INTEGRATION=1 TLS_CA=<server-ca.pem> \

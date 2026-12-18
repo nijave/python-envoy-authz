@@ -5,6 +5,7 @@ import logging
 import re
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 from cedarpy import PolicySet, is_authorized, validate_policies
 
@@ -44,6 +45,13 @@ def _compile_rule(name: str, app: Application, rule: Rule) -> str:
     )
 
 
+class Decision(NamedTuple):
+    """Host-selected application: `response` is None when policy denies."""
+
+    name: str = ""
+    response: str | None = None
+
+
 class Engine:
     """One immutable compiled snapshot of a policy directory."""
 
@@ -62,21 +70,26 @@ class Engine:
         if not checked.validation_passed:
             raise ValueError([str(e) for e in checked.errors])
         self.policies = PolicySet.from_str(source)
+        # read_bundle guarantees unique, lowercase policy hosts.
+        self._by_host = {app.host: (name, app) for name, app in self.apps.items()}
 
     def decide(
-        self, name: str, host: str, path: str, facts: dict[str, list[str]] | None
-    ) -> str | None:
-        """Return the application's response on allow, otherwise None."""
-        app = self.apps.get(name)
+        self, host: str, path: str, facts: dict[str, list[str]] | None
+    ) -> Decision:
+        """Select by normalized hostname. Only a permit carries a response."""
         authority = AUTHORITY.fullmatch(host) if isinstance(host, str) else None
-        if app is None or authority is None:
-            return None
+        if authority is None:
+            return Decision()
         hostname = authority[1].lower()
         if not valid_host(hostname):
-            return None
+            return Decision()
         port = authority[2]
         if port and not 1 <= int(port) <= 65535:
-            return None
+            return Decision()
+        match = self._by_host.get(hostname)
+        if match is None:
+            return Decision()
+        name, app = match
         uid = "anonymous"
         context = {key: [] for key in FIELDS}
         if facts is not None:
@@ -87,7 +100,7 @@ class Engine:
                 or not isinstance(ids[0], str)
                 or not ids[0]
             ):
-                return None
+                return Decision(name)
             uid = ids[0]
             context.update({key: facts[key] for key in FIELDS if key in facts})
             context["group"] = [
@@ -104,11 +117,11 @@ class Engine:
             result = is_authorized(request, self.policies, [])
         except Exception:
             LOG.exception("Cedar evaluation failed for %s", name)
-            return None
+            return Decision(name)
         if result.diagnostics.errors:
             LOG.error("Cedar evaluation errors for %s", name)
-            return None
-        return app.response if result.allowed else None
+            return Decision(name)
+        return Decision(name, app.response if result.allowed else None)
 
 
 if __name__ == "__main__":

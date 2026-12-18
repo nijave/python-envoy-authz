@@ -47,7 +47,16 @@ def test_check_span_denied_has_no_identity(ha_config, check_request):
     request = check_request(host="example.somemissing.info", path="/")
     attrs = _run_check_in_span(servicer, request)
     assert attrs["authz.allowed"] is False
+    assert attrs["authz.application"] == "example"
     assert "authz.identity.common_name" not in attrs
+
+
+def test_check_span_unknown_host_has_empty_application(ha_config, check_request):
+    servicer = AuthorizationService(ha_config)
+    request = check_request(host="no-such.example.test", path="/")
+    attrs = _run_check_in_span(servicer, request)
+    assert attrs["authz.allowed"] is False
+    assert attrs["authz.application"] == ""
 
 
 def test_raw_query_is_checked_but_never_recorded(ha_config, check_request, caplog):

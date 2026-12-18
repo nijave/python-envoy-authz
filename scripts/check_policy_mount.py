@@ -113,8 +113,8 @@ def _projected_engine(root: Path) -> tuple[Engine, dict[str, str]]:
     return engine, env
 
 
-def _bindings(root: Path) -> dict[str, str]:
-    """Collect application ID to virtual host for every authorized HTTPProxy."""
+def _protected_hosts(root: Path) -> set[str]:
+    """Collect the fqdn of every HTTPProxy that authorizes through this service."""
     files = []
     for directory, dirs, filenames in root.walk():
         dirs[:] = [
@@ -123,7 +123,7 @@ def _bindings(root: Path) -> dict[str, str]:
             if not d.startswith(".") and d not in {"vendored", "docs", "local_files"}
         ]
         files.extend(directory / f for f in filenames if f.endswith((".yaml", ".yml")))
-    bindings: dict[str, str] = {}
+    hosts: set[str] = set()
     for file in sorted(files):
         if not file.is_file() or AUTHZ not in file.read_text():
             continue
@@ -140,14 +140,15 @@ def _bindings(root: Path) -> dict[str, str]:
                 f"{file.name}: extension namespace must be {NAMESPACE}",
             )
             _require(
-                auth.get("failOpen") is False, f"{file.name}: failOpen must be false"
+                auth.get("failOpen", False) is False,
+                f"{file.name}: failOpen must not be true",
             )
             policy = auth.get("authPolicy") or {}
             _require(not policy.get("disabled"), f"{file.name}: authorization disabled")
-            name = policy.get("context", {}).get("application")
+            fqdn = virtual.get("fqdn")
             _require(
-                isinstance(name, str) and bool(name.strip()),
-                f"{file.name}: missing application context",
+                isinstance(fqdn, str) and bool(fqdn.strip()),
+                f"{file.name}: missing virtual host fqdn",
             )
             validation = (virtual.get("tls") or {}).get("clientValidation") or {}
             _require(
@@ -159,23 +160,27 @@ def _bindings(root: Path) -> dict[str, str]:
                 not spec.get("includes"), f"{file.name}: includes are not inspected"
             )
             _require(
-                not any(r.get("authPolicy") for r in spec.get("routes", [])),
-                f"{file.name}: route-level authPolicy bypass",
+                not any(
+                    (r.get("authPolicy") or {}).get("disabled")
+                    for r in spec.get("routes", [])
+                ),
+                f"{file.name}: route authorization disabled",
             )
-            _require(name not in bindings, f"{file.name}: duplicate application {name}")
-            bindings[name] = virtual.get("fqdn", "")
-    return bindings
+            _require(fqdn not in hosts, f"{file.name}: duplicate protected host {fqdn}")
+            hosts.add(fqdn)
+    return hosts
 
 
 def check(root: Path) -> str:
     """Run the full preflight and return the digest and sorted application IDs."""
     root = Path(root)
     engine, env = _projected_engine(root)
-    bindings = _bindings(root)
-    _require(
-        bindings == {name: app.host for name, app in engine.apps.items()},
-        "proxy drift: HTTPProxy bindings do not match the policy applications",
-    )
+    hosts = _protected_hosts(root)
+    policy_hosts = {app.host for app in engine.apps.values()}
+    missing = sorted(policy_hosts - hosts)
+    extra = sorted(hosts - policy_hosts)
+    _require(not missing, f"no HTTPProxy for policy hosts {missing}")
+    _require(not extra, f"HTTPProxy hosts missing from policy {extra}")
     for profile, variable in (
         ("frigate_proxy", "FRIGATE_PROXY_HOST"),
         ("vikunja", "VIKUNJA_HOST"),
@@ -188,7 +193,7 @@ def check(root: Path) -> str:
             destinations == expected,
             f"credential destination for {profile} must match {variable}",
         )
-    return f"{engine.digest} {' '.join(sorted(bindings))}".strip()
+    return f"{engine.digest} {' '.join(sorted(engine.apps))}".strip()
 
 
 def main(argv: list[str] | None = None) -> None:

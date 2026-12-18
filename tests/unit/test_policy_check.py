@@ -1,17 +1,10 @@
-"""Policy-gate regressions for `AuthorizationService.Check`.
-
-These tests drive `Check` end to end and pin the contract that replaced the
-procedural certificate gate: only a Cedar allow dispatches a response, the
-application comes from Contour's context (never a header or the host), a
-supplied certificate that fails verification or fact extraction denies even on
-a public path, and a denial carries no credential, bootstrap page or OAuth
-redirect.
-"""
+"""Hostname selection and policy enforcement through AuthorizationService.Check."""
 
 from dataclasses import replace
 
 import pytest
 import yaml
+from envoy.service.auth.v3 import external_auth_pb2
 from google.rpc import code_pb2
 
 from envoy_authz.grpc_service import AuthorizationService
@@ -31,25 +24,91 @@ def test_no_builtin_metrics_exception(
     assert service.Check(req, None).denied_response.status.code == 403
 
 
-@pytest.mark.parametrize("app", ["", "missing", "other"])
-def test_no_header_or_host_fallback(
-    ha_config, check_request, trusted_client_cert_pem, app
+@pytest.mark.parametrize("context_app", ["", "missing", "other"])
+def test_conflicting_context_and_header_are_ignored(
+    ha_config, check_request, trusted_client_cert_pem, frigate_secret, context_app
 ):
-    """A spoofed `application` header plus a known host is not enough: only
-    Contour's context extension selects the application, so a missing, unknown
-    or wrong ID denies even for a verified certificate."""
     req = check_request(
         host="frigate.apps.somemissing.info",
         path="/",
         client_cert_pem=trusted_client_cert_pem,
-        headers={"application": "frigate"},
+        headers={"application": "other"},
     )
-    req.attributes.context_extensions.clear()
-    if app:
-        req.attributes.context_extensions["application"] = app
+    if context_app:
+        req.attributes.context_extensions["application"] = context_app
+    resp = AuthorizationService(ha_config).Check(req, None)
+    assert resp.status.code == code_pb2.OK
+    assert [
+        h.header.value
+        for h in resp.ok_response.headers
+        if h.header.key == "X-Proxy-Secret"
+    ] == [frigate_secret]
+
+
+def test_context_and_header_cannot_grant_unknown_host(
+    ha_config, check_request, trusted_client_cert_pem
+):
+    """A context extension and header naming a real application cannot make an
+    unregistered host resolve to it."""
+    req = check_request(
+        host="no-such.example.test",
+        path="/",
+        client_cert_pem=trusted_client_cert_pem,
+        headers={
+            "application": "frigate",
+            "x-forwarded-host": "frigate.apps.somemissing.info",
+        },
+    )
+    req.attributes.context_extensions["application"] = "frigate"
     resp = AuthorizationService(ha_config).Check(req, None)
     assert resp.status.code == code_pb2.PERMISSION_DENIED
     assert not resp.HasField("ok_response")
+
+
+def test_passthrough_cannot_be_redirected_to_credential_profile(
+    ha_config, check_request, trusted_client_cert_pem
+):
+    req = check_request(
+        host="OTHER.EXAMPLE.COM:443",
+        path="/",
+        client_cert_pem=trusted_client_cert_pem,
+        headers={
+            "application": "frigate",
+            "host": "frigate.apps.somemissing.info",
+            "x-forwarded-host": "frigate.apps.somemissing.info",
+        },
+    )
+    req.attributes.context_extensions["application"] = "frigate"
+    response = AuthorizationService(ha_config).Check(req, None)
+    assert response.HasField("ok_response")
+    assert not response.ok_response.headers
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["", "frigate.apps.somemissing.info:70000", "frigate .apps.somemissing.info"],
+)
+def test_invalid_authority_denies_even_on_public_path(ha_config, check_request, host):
+    req = check_request(host=host, path="/api/metrics")
+    response = AuthorizationService(ha_config).Check(req, None)
+    assert response.denied_response.status.code == 403
+    assert not response.HasField("ok_response")
+
+
+def test_federated_profile_is_host_selected(
+    grpc_servicer, trusted_client_cert_pem, monkeypatch
+):
+    svc = grpc_servicer.servicer
+    marker = external_auth_pb2.CheckResponse()
+    monkeypatch.setattr(svc, "_federate", lambda *args, **kwargs: marker)
+    req = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path="/api/v1",
+        client_cert_pem=trusted_client_cert_pem,
+        headers={"application": "frigate"},
+    )
+    req.attributes.context_extensions["application"] = "frigate"
+    assert svc.Check(req, None) is marker
 
 
 @pytest.mark.parametrize(

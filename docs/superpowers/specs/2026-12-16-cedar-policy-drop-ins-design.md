@@ -7,7 +7,7 @@ Status: Proposed for review
 ## Decision
 
 Every request that passes through this Envoy `ext_authz` service needs an explicit
-Cedar permit for the application selected by Contour. Administrators write
+Cedar permit for the application selected by hostname. Administrators write
 versioned YAML files in `/etc/envoy-authz/policy.d`. The service loads them
 once at startup and evaluates them in process. A matching forbid wins over
 every permit, regardless of file or rule order.
@@ -28,7 +28,7 @@ separates three responsibilities.
 | Responsibility | Inputs | Result |
 |---|---|---|
 | Authentication | The leaf certificate Envoy observed, the configured CA, clientAuth EKU and any configured CRL | Verified facts, no certificate, or a failure |
-| Authorization | Contour application ID, HTTP authority and raw path, verified facts and policy snapshot | Deny, or permit for one application |
+| Authorization | HTTP authority and raw path, verified facts and policy snapshot | Deny, or permit for one application |
 | Response | The permitted application's response profile and existing backend configuration | Passthrough, Frigate header injection or Vikunja protocol handling |
 
 Only the middle step can grant access. A failure at any step can stop the
@@ -139,7 +139,7 @@ Put conditions that must hold together in **one rule**.
 Use the existing `verify_client_cert` on the URL-decoded
 `attributes.source.certificate`. Envoy owns TLS proof of possession. The
 service trusts the configured Envoy caller to report the observed certificate
-and route context. Keep the gRPC service internal and restrict callers to the
+and HTTP authority. Keep the gRPC service internal and restrict callers to the
 trusted proxy boundary. An arbitrary submitted PEM alone cannot establish
 possession of its private key.
 
@@ -174,24 +174,15 @@ produces an anonymous request.
 
 ## Request and response flow
 
-Contour supplies the application through the existing virtual host. For
-example, the relevant part of the cameras HTTPProxy is
+The policy maps each HTTPProxy FQDN to one application. Existing proxies
+using this extension need no changes. All routes on a host share its policy.
+The application name is an internal Cedar resource ID and telemetry label.
 
-```yaml
-spec:
-  virtualhost:
-    fqdn: cameras.example.test
-    authorization:
-      extensionRef: {name: python-envoy-authz, namespace: projectcontour}
-      failOpen: false
-      authPolicy:
-        context: {application: frigate}
-```
-
-1. Read `attributes.context_extensions["application"]`. Missing or unknown
-   IDs deny. Never infer the ID from a header or a matching hostname.
+1. Read only `attributes.request.http.host` for application selection.
    Normalize ASCII DNS case and remove an optional decimal port in 1–65535.
-   Reject malformed authorities. Every permit requires the configured host.
+   Look up the hostname in the index of unique policy hosts built at startup.
+   Missing, unknown or malformed authorities deny. Ignore context extensions,
+   application headers and forwarded hosts.
 2. Verify the certificate and construct the facts above. Without a certificate,
    set `verified` to false and every identity set to empty. This includes group
    membership even if someone creates a user called `anonymous`.
@@ -264,9 +255,9 @@ volumes:
 The container owns `volumeMounts` and the Pod spec owns `volumes`. The
 deployment preflight must check unique projected paths **before** mounting,
 since the running service only sees the resulting files. It reconstructs
-the projection, runs the same loader, then compares IDs and hosts to all
+the projection, runs the same loader, then compares the set of policy hosts to all
 protected HTTPProxies in the target revision. Reject missing keys, optional
-sources, route overrides, disabled authorization and fail-open configuration.
+sources, disabled route or virtual host authorization and fail-open configuration.
 Treat edits to policy, HTTPProxy bindings and the Deployment as equally
 privileged changes.
 
@@ -281,16 +272,15 @@ proxy secrets or full request context for policy debugging.
 
 1. Inventory the target GitOps revision. The inspected checkout includes
    Home Assistant, Frigate, Vikunja, Paseo, Papra, SnappyMail and Selfoss.
-   Selfoss appears on the inspected feature branch and is absent from the
-   protected set on the local `origin/main` reference. Discover the set
-   again before deployment, including Papra's separate Argo application.
+   Verify the protected hostnames again before deployment, including
+   Papra's separate Argo application.
 2. Review real grants per application with the owner. Include clients with
    older certificate formats and verify what each upstream grants after
    admission. The current Frigate proxy sets admin identity headers.
    The synthetic examples above confer no production permissions.
-3. Stage the application context and required ConfigMaps with the previous
+3. Stage the required ConfigMaps and projected volume with the previous
    image still pinned. Keep existing TLS requirements, Vikunja request
-   body forwarding and timeouts. Verify the bindings and the projected
+   body forwarding and timeouts. Verify the hostnames and the projected
    policy offline before switching images.
 4. Promote the enforcing image. For policy updates, change ConfigMap names
    in the Pod template and retain the previous revision. Confirm the
@@ -316,7 +306,8 @@ depending on revocation. Changing CRL availability semantics is out of scope.
 | Two devices share a UID. Reissue one with a new key. | UID grants survive renewal, device restrictions stay scoped, and a fingerprint rule matches only the selected issuance. |
 | The same request matches a group permit and a device forbid. Reverse the rules. | Both orders deny. A different owner with the same device label is unaffected. |
 | Remove the public rule, then move it to another eligible test app. | Only the configured application and exact path admit anonymous requests. Allowed Frigate metrics still receive the secret. |
-| Supply an invalid leaf, a missing UID, an ambiguous DNS SAN or a spoofed application header. | No access or credential injection. Missing TLS credentials may fail at the handshake on mandatory-mTLS proxies. |
+| Supply an invalid leaf, a missing UID, an ambiguous DNS SAN or an unknown host. | No access or credential injection. Missing TLS credentials may fail at the handshake on mandatory-mTLS proxies. |
+| Omit the application context or supply a conflicting context and header. | Only the normalized hostname selects the application. Unknown hosts deny even with a known application name. |
 | Send an authorized user's cached bearer from an excluded device to the API, bootstrap and OAuth paths. | All deny before any federation work. Allowed clients retain the existing flows. |
 | Change a policy file, break a projected key, duplicate a destination or return an evaluation error. | A valid revision gets a new digest. Bad projections fail preflight, invalid snapshots fail startup and evaluation errors deny. |
 | Configure a new passthrough app and grant one user access. | Only the reviewed policy and HTTPProxy configuration change. No Python host or path branch is added. |

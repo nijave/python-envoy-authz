@@ -54,9 +54,6 @@ def test_check_federates_to_vikunja():
     # HA_CA_CERTIFICATE to derive the subject.
     request.attributes.source.certificate = urllib.parse.quote(client_cert, safe="")
     request.attributes.request.http.host = "vikunja.local"
-    # Contour supplies the application ID; policy grants are keyed on it, not
-    # on the host header.
-    request.attributes.context_extensions["application"] = "vikunja"
     request.attributes.request.http.path = "/api/v1"
 
     with grpc.secure_channel("localhost:9090", channel_creds) as channel:
