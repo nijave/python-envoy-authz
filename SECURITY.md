@@ -1,6 +1,6 @@
 # Security review — findings and status
 
-Review date: 2026-12-20. Status as of 2026-12-20 22:45 UTC.
+Review date: 2026-12-20. Status as of 2026-12-20 23:14 UTC.
 
 Scope: the `python-envoy-authz` application and its deployment in
 `nijave/vmubtkube-a` (`python-envoy-authz.yaml`, Contour `HTTPProxy`
@@ -42,9 +42,9 @@ Status values:
 | 10 | `.dockerignore` did not exclude `.env`, `.env.*`, `.superpowers/`, `.claude/` or `.coverage`. | Low | **Fixed** | [#86](https://github.com/nijave/python-envoy-authz/pull/86). This affected local builds only, because CI builds from a clean checkout. |
 | 11 | A new image digest reaches production without human review. Renovate tracks this image's `latest` digest, Mergify merges Renovate PRs in `vmubtkube-a` after CI passes, and Argo CD syncs automatically. The registry accepts pushes without authentication. | High | **Open** (deferred) | Require authentication to push, exclude this image from automatic merging, or sign images in CI and verify the signature before deploy. Woodpecker requires approval for pull requests from forks on both repositories (checked 2026-12-20). |
 | 12 | The authz pod holds Vikunja's `service.secret` (HS256), which can sign a token for any Vikunja user. Only the incoming-bearer pass-through step uses it. The Vikunja reader ServiceAccount can read all keys of `vikunja-federation`, including `op-code-secret`. | Medium | **Open** | Always inject the cached or refreshed bearer and remove `VIKUNJA_SESSION_SECRET` from this pod. Split `op-code-secret` into its own Secret. |
-| 13 | `buf.build` is a `supplemental` Poetry source, so Poetry looks on PyPI first. The buf packages' transitive dependencies use open version ranges, so a lock refresh could resolve a same-named package from PyPI. | Medium | **Fixed** | [#93](https://github.com/nijave/python-envoy-authz/pull/93) replaced Poetry with uv and lists the buf.build index ahead of PyPI with `index-strategy = "first-index"`, so uv prefers buf.build for names it serves. If buf returns no match, uv can fall through to PyPI; the [#90](https://github.com/nijave/python-envoy-authz/pull/90) CI check, which runs before any dependency is installed, fails when a buf-named package in `uv.lock` comes from anywhere but buf.build. |
+| 13 | `buf.build` is a `supplemental` Poetry source, so Poetry looks on PyPI first. The buf packages' transitive dependencies use open version ranges, so a lock refresh could resolve a same-named package from PyPI. | Medium | **In review** | [#103](https://github.com/nijave/python-envoy-authz/pull/103) removes the buf.build index: the Envoy API modules are compiled at build time from `.proto` sources vendored with vendir, and every remaining package comes from PyPI. Until it merges, [#93](https://github.com/nijave/python-envoy-authz/pull/93)'s `first-index` order and the [#90](https://github.com/nijave/python-envoy-authz/pull/90) CI check apply. |
 | 14 | The native-app token responses and the authorize redirect do not send `Cache-Control: no-store` (RFC 6749 §5.1). | Low | **Fixed** | [#89](https://github.com/nijave/python-envoy-authz/pull/89); running in the `78c10e5` image. |
-| 15 | Since [#93](https://github.com/nijave/python-envoy-authz/pull/93), `uv.lock` records no sha256 hashes for the 21 buf.build wheels. buf's index publishes none and uv does not compute missing ones, while `poetry.lock` recorded one per wheel. PyPI packages keep their hashes. The wheels locked at the migration matched the `poetry.lock` hashes. | Medium | **In review** | [#100](https://github.com/nijave/python-envoy-authz/pull/100) adds the hashes to `uv.lock` (they equal the `poetry.lock` hashes for the same files); `uv sync --locked` verifies them. A re-resolve drops them, so `scripts/check_lock_sources.py` fails CI when one is missing and `scripts/pin_buf_hashes.py` restores them, reusing the hashes on `main`. Renovate's weekly lock maintenance PR needs a manual re-pin before it passes CI. |
+| 15 | Since [#93](https://github.com/nijave/python-envoy-authz/pull/93), `uv.lock` records no sha256 hashes for the 21 buf.build wheels. buf's index publishes none and uv does not compute missing ones, while `poetry.lock` recorded one per wheel. PyPI packages keep their hashes. The wheels locked at the migration matched the `poetry.lock` hashes. | Medium | **In review** | [#103](https://github.com/nijave/python-envoy-authz/pull/103) removes the buf packages, so every locked distribution comes from PyPI with a hash. The vendored `.proto` sources are pinned by git commit in `vendir.lock.yml` and reviewed in the PR diff. Supersedes [#100](https://github.com/nijave/python-envoy-authz/pull/100). |
 
 ## Residual risks
 
@@ -80,6 +80,6 @@ Status values:
 
 ## Verification references
 
-- Application: `uv run pytest`, `uv run ruff check .`,
-  `python3 -I scripts/check_lock_sources.py uv.lock`.
+- Application: `uv run python scripts/gen_protos.py`, `uv run pytest`,
+  `uv run ruff check .`.
 - Manifests: `sh .ci/validate.sh` in `vmubtkube-a`.
