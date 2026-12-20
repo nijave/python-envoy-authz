@@ -16,40 +16,34 @@ steps:
     # renovate: datasource=docker depName=python
     image: python:3.15-slim
     commands:
-      - python3 -I scripts/check_lock_sources.py poetry.lock
+      - python3 -I scripts/check_lock_sources.py uv.lock
 
   lint:
-    # renovate: datasource=docker depName=python
-    image: python:3.15-slim
+    # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+    image: ghcr.io/astral-sh/uv:0.14.0-python3.15-trixie-slim
     environment:
-      POETRY_VIRTUALENVS_IN_PROJECT: "true"
+      UV_LINK_MODE: copy
     commands:
-      - test -x .poetry-venv/bin/poetry || (python3 -m venv .poetry-venv && .poetry-venv/bin/pip install -q --no-cache-dir poetry==2.5.2)
-      - export PATH=$PWD/.poetry-venv/bin:$PATH
-      - poetry install --no-root --with dev
-      - poetry run ruff check .
+      - uv sync --locked
+      - uv run --no-sync ruff check .
 
   test:
-    # renovate: datasource=docker depName=python
-    image: python:3.15-slim
+    # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+    image: ghcr.io/astral-sh/uv:0.14.0-python3.15-trixie-slim
     environment:
-      POETRY_VIRTUALENVS_IN_PROJECT: "true"
+      UV_LINK_MODE: copy
     commands:
-      - test -x .poetry-venv/bin/poetry || (python3 -m venv .poetry-venv && .poetry-venv/bin/pip install -q --no-cache-dir poetry==2.5.2)
-      - export PATH=$PWD/.poetry-venv/bin:$PATH
-      - poetry install --no-root --with dev
-      - poetry run pytest
+      - uv sync --locked
+      - uv run --no-sync pytest
 
   coverage:
-    # renovate: datasource=docker depName=python
-    image: python:3.15-slim
+    # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+    image: ghcr.io/astral-sh/uv:0.14.0-python3.15-trixie-slim
     environment:
-      POETRY_VIRTUALENVS_IN_PROJECT: "true"
+      UV_LINK_MODE: copy
     commands:
-      - test -x .poetry-venv/bin/poetry || (python3 -m venv .poetry-venv && .poetry-venv/bin/pip install -q --no-cache-dir poetry==2.5.2)
-      - export PATH=$PWD/.poetry-venv/bin:$PATH
-      - poetry install --no-root --with dev
-      - poetry run pytest --cov=envoy_authz --cov-report=term-missing
+      - uv sync --locked
+      - uv run --no-sync pytest --cov=envoy_authz --cov-report=term-missing
 
   build-and-push:
     # renovate: datasource=docker depName=moby/buildkit

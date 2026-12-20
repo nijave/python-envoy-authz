@@ -33,15 +33,19 @@ dependencies = [
 ]
 
 
-[build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+[tool.uv]
+# An application, not a library: uv installs the dependencies only.
+package = false
+# With buf.build listed before PyPI, uv never looks on PyPI for a name that
+# buf serves, so a same-named PyPI package cannot replace a buf package
+# (dependency confusion). buf answers 404 for other names, so uv then falls
+# through to PyPI. This is the uv default; it is set here so a user-level
+# uv.toml cannot change it.
+index-strategy = "first-index"
 
-[[tool.poetry.source]]
+[[tool.uv.index]]
 name = "buf.build"
 url = "https://buf.build/gen/python"
-priority = "supplemental"
-
 
 [dependency-groups]
 dev = [

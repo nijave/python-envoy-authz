@@ -1,7 +1,10 @@
-"""Fail when a buf.build-generated package in poetry.lock resolves elsewhere.
+"""Fail when a buf.build-generated package in uv.lock comes from another index.
 
-buf.build is a supplemental Poetry source, so Poetry consults PyPI first and a
-same-named PyPI upload would replace a buf package on the next lock refresh.
+pyproject.toml lists buf.build before PyPI and sets index-strategy to
+first-index, so uv never asks PyPI for a name that buf serves. This check is a
+second line of defence for the cases that index order does not cover: a
+UV_INDEX_STRATEGY or --index-strategy override, a hand-edited lock, and buf
+answering 404 for one of its own packages, which makes uv fall through to PyPI.
 CI runs this before installing any dependency. Standard library only.
 """
 
@@ -29,10 +32,11 @@ def find_offenders(lock: dict) -> list[str]:
         if not _BUF_NAME.fullmatch(name):
             continue
         matched += 1
-        source = package.get("source") or {}
-        url = source.get("url", "") if isinstance(source, dict) else ""
-        if url.rstrip("/") != BUF_INDEX:
-            offenders.append(f"{name} {package.get('version')} from {url or 'PyPI'}")
+        source = package.get("source")
+        registry = source.get("registry", "") if isinstance(source, dict) else ""
+        if registry.rstrip("/") != BUF_INDEX:
+            where = registry or f"non-registry source {source!r}"
+            offenders.append(f"{name} {package.get('version')} from {where}")
     if not matched:
         offenders.append("no buf.build packages found; has the lock format changed?")
     return offenders
@@ -47,4 +51,4 @@ def main(path: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "poetry.lock"))
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "uv.lock"))

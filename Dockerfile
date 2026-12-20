@@ -1,28 +1,23 @@
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
+
 FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS builder
 
-ENV POETRY_VERSION=2.5.2 \
-    POETRY_VIRTUALENVS_CREATE=false
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_NO_CACHE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
-        curl \
     && rm -rf /var/lib/apt/lists/*
-
-# Install runtime dependencies into an isolated virtualenv in the builder stage.
-RUN python3 -m venv /opt/venv
-
-ENV VIRTUAL_ENV=/opt/venv \
-    PATH="/opt/venv/bin:${PATH}"
-
-RUN curl -sSL https://install.python-poetry.org | POETRY_HOME=/usr/local/poetry python3 - \
-    && ln -s /usr/local/poetry/bin/poetry /usr/local/bin/poetry
 
 WORKDIR /app
 
-COPY pyproject.toml poetry.lock README.md /app/
-# Some wheels ship world-writable files (mode 0666); strip group/other write so
-# the runtime user cannot modify installed code.
-RUN poetry install --no-root --only main \
+COPY pyproject.toml uv.lock /app/
+# uv is mounted only for this step. Some wheels ship world-writable files
+# (mode 0666); strip group/other write so the runtime user cannot modify
+# installed code.
+RUN --mount=from=uv,source=/uv,target=/bin/uv \
+    uv sync --locked --no-dev \
     && chmod -R go-w /opt/venv
 
 FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
