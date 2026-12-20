@@ -8,10 +8,10 @@ import uvicorn
 from fastapi import FastAPI
 from grpc_health.v1 import health, health_pb2
 
-from . import grpc_service
 from .config import Config, load_config
 from .grpc_service import register_services
 from .http_app import create_app
+from .plugins import vikunja as vikunja_plugin
 from .telemetry import (
     instrument_fastapi,
     instrument_grpc_server,
@@ -37,17 +37,8 @@ def build_grpc_server(config: Config) -> tuple[grpc.Server, health.HealthService
 
 
 def _teardown_federator() -> None:
-    """Release the federator's httpx pool + session cache, if wired.
-
-    Reads the live module globals (not import-time values) since init_federator
-    assigns them.
-    """
-    if grpc_service._vikunja is not None:
-        grpc_service._vikunja._client.close()
-        grpc_service._vikunja = None
-    if grpc_service._SESSIONS is not None:
-        grpc_service._SESSIONS.clear()
-        grpc_service._SESSIONS = None
+    """Release the federator's httpx pool + session cache, if wired."""
+    vikunja_plugin.teardown_federator()
 
 
 @contextlib.asynccontextmanager
@@ -74,7 +65,7 @@ async def lifespan(app: FastAPI):
         seed()
 
         # 2. Wire the federator module globals (VikunjaClient + SessionCache).
-        grpc_service.init_federator("vikunja")
+        vikunja_plugin.init_federator("vikunja")
     else:
         logger.info(
             "Federation disabled (set IDP_ISSUER, SECRET_KEY and PROVIDERS_FILE "

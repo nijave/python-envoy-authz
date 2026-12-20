@@ -26,6 +26,19 @@ class Settings(BaseSettings):
     ha_ca_certificate: str  # PEM
     ha_crl: str | None = None  # PEM
 
+    # --- policy gate (Cedar drop-ins, opt-in during Stage 1) ---
+    # The application snapshot directory, loaded once at startup. POLICY_DIR
+    # unset (None) keeps the legacy certificate gate active — the pre-Cedar
+    # deployment must start and behave exactly as it did. Once set, an empty
+    # or unloadable directory is a fatal startup error, never a fallback.
+    # DEVICE_DOMAIN is the DNS suffix device certificates must present.
+    # FRIGATE_PROXY_HOST independently binds where the proxy secret may be
+    # sent; it is a credential-destination limit only and can never authorize
+    # a request.
+    policy_dir: str | None = None
+    device_domain: str = "ha.apps.somemissing.info"
+    frigate_proxy_host: str | None = None
+
     # --- OP / federator (opt-in) ---
     # Federation is OFF unless all three of idp_issuer, secret_key and
     # providers_file are supplied. This keeps the pre-federation deployment
