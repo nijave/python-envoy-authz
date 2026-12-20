@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 # ${VAR} or ${VAR:-default}. VAR is a POSIX-ish env name.
 _ENV_REF = re.compile(
@@ -24,9 +24,15 @@ _ENV_REF = re.compile(
 
 DEFAULT_SCOPE = "openid profile email"
 
+# Validation runs after env interpolation, so the input holds real secrets.
+# Keep it out of ValidationError messages, which reach startup logs.
+_HIDE_INPUT = ConfigDict(hide_input_in_errors=True)
+
 
 class Provider(BaseModel):
     """One downstream backend the federator can federate to."""
+
+    model_config = _HIDE_INPUT
 
     # Envoy request hosts this backend federates for. An ALLOWLIST: a host that
     # matches no provider is allowed through with no header rather than being
@@ -43,6 +49,8 @@ class Provider(BaseModel):
 
 
 class ProvidersConfig(BaseModel):
+    model_config = _HIDE_INPUT
+
     providers: dict[str, Provider]
 
 
