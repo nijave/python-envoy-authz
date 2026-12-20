@@ -111,9 +111,12 @@ def configure_crl(store: crypto.X509Store, crl_pem: str) -> None:
         crl = x509.load_pem_x509_crl(crl_pem.encode())
     except ValueError as exc:
         raise ValueError("HA_CRL is configured but not a valid PEM CRL") from exc
-    if crl.next_update_utc <= datetime.datetime.now(datetime.UTC):
+    next_update = crl.next_update_utc
+    if next_update is None:
+        raise ValueError("HA_CRL has no nextUpdate; refusing to start without one")
+    if next_update <= datetime.datetime.now(datetime.UTC):
         raise ValueError(
-            f"HA_CRL is expired (next_update={crl.next_update_utc.isoformat()}); "
+            f"HA_CRL is expired (next_update={next_update.isoformat()}); "
             "refusing to start with an expired CRL"
         )
     store.add_crl(crl)
