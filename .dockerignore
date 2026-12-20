@@ -19,12 +19,19 @@ __pycache__/
 tests/
 docs/
 
-# IDE
+# IDE and local agent/review artifacts
 .idea/
 .vscode/
+.superpowers/
+.claude/
 
-# Key material — never bake a locally generated OP signing key into the image
-# (the Dockerfile does `COPY . /app`).
+# Coverage data
+.coverage
+
+# Secrets and env files — never bake local secrets into the image
+# (the Dockerfile does `COPY . /app`, and the app loads `.env` from CWD).
+.env
+.env.*
 *.pem
 
 # Repo infra
