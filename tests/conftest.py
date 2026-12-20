@@ -426,10 +426,13 @@ def check_request():
         headers: dict | None = None,
         bearer: str | None = None,
         refresh_cookie: str | None = None,
+        source_address: str | None = None,
     ):
         request = external_auth_pb2.CheckRequest()
         request.attributes.request.http.host = host
         request.attributes.request.http.path = path
+        if source_address is not None:
+            request.attributes.source.address.socket_address.address = source_address
         if client_cert_pem is not None:
             # Envoy URL-encodes the cert PEM in source.certificate
             request.attributes.source.certificate = urllib.parse.quote(
