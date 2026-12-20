@@ -1,0 +1,48 @@
+apiVersion: vendir.k14s.io/v1alpha1
+kind: Config
+minimumRequiredVersion: 0.40.0
+# .proto sources for the Envoy ext_authz API. scripts/gen_protos.py compiles
+# the files the service imports (and their imports) into Python at build time;
+# the generated code is not committed. Renovate's vendir manager bumps the refs
+# below and runs `vendir sync`, which rewrites proto/ and vendir.lock.yml in
+# the same PR. Never hand-edit proto/.
+#
+# Whole directories are vendored, not single files, so an upstream bump that
+# adds an import from the same directory still compiles. A new import from a
+# directory not listed here fails gen_protos.py; add the directory below.
+directories:
+  - path: proto
+    contents:
+      - path: envoy
+        git:
+          url: https://github.com/envoyproxy/envoy
+          ref: v1.40.2
+          depth: 1
+        includePaths:
+          - api/envoy/annotations/**/*
+          - api/envoy/config/core/v3/**/*
+          - api/envoy/service/auth/v3/**/*
+          - api/envoy/type/v3/**/*
+          - LICENSE
+
+      # cncf/xds publishes no tags; the commit is pinned in vendir.lock.yml
+      # and Renovate's lock file maintenance moves it.
+      - path: xds
+        git:
+          url: https://github.com/cncf/xds
+          ref: origin/main
+          depth: 1
+        includePaths:
+          - udpa/annotations/**/*
+          - xds/annotations/v3/**/*
+          - xds/core/v3/**/*
+          - LICENSE
+
+      - path: protoc-gen-validate
+        git:
+          url: https://github.com/bufbuild/protoc-gen-validate
+          ref: v1.3.4
+          depth: 1
+        includePaths:
+          - validate/validate.proto
+          - LICENSE

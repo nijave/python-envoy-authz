@@ -1,0 +1,22 @@
+apiVersion: vendir.k14s.io/v1alpha1
+directories:
+- contents:
+  - git:
+      commitTitle: 'repo: Release v1.40.2...'
+      sha: b2d89e0ae53916f28770771fbdd49c5c99c5c5a2
+      tags:
+      - v1.40.2
+    path: envoy
+  - git:
+      commitTitle: 'validate: Add protovalidate annotations to allow migration from
+        PGV (#147)...'
+      sha: 4d933fe32d2f72a919861d907d11184ca90a9b37
+    path: xds
+  - git:
+      commitTitle: Merge commit from fork...
+      sha: 3b9f21bb5c827b2984018bbe2a2cb32c14b0f6d9
+      tags:
+      - v1.3.4
+    path: protoc-gen-validate
+  path: proto
+kind: LockConfig
