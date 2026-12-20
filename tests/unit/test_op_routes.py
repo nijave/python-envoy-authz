@@ -1,3 +1,4 @@
+import pytest
 from authlib.common.security import generate_token
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from joserfc import jwt
@@ -5,6 +6,7 @@ from joserfc.jwk import KeySet, RSAKey
 
 from envoy_authz.federator.store import create_authorization_code
 from envoy_authz.op import keys
+from envoy_authz.op.routes import MAX_REQUEST_BODY_BYTES
 from tests.conftest import OP_TEST_ISSUER
 
 
@@ -189,3 +191,95 @@ def test_pkce_negative_missing_verifier_rejected(op_client):
     resp = _exchange(op_client, code, None)
     assert resp.status_code >= 400
     assert "error" in resp.json()
+
+
+def test_oversized_token_body_rejected_with_413_declared(op_client):
+    """A declared oversized Content-Length is rejected before buffering the
+    body (security finding 7: unbounded bodies could OOM the container)."""
+    big = b"grant_type=authorization_code&" + b"a" * (MAX_REQUEST_BODY_BYTES + 1)
+    resp = op_client.post(
+        "/oauth/token",
+        content=big,
+        headers={"Content-Length": str(len(big))},
+    )
+    assert resp.status_code == 413
+
+
+def test_oversized_token_body_rejected_with_413_misleading_length(op_client):
+    """A body streamed with a misleading (small) Content-Length is still
+    caught by the running byte cap, not just the header check."""
+    big = b"grant_type=authorization_code&" + b"a" * (MAX_REQUEST_BODY_BYTES + 1)
+    resp = op_client.post(
+        "/oauth/token",
+        content=big,
+        headers={"Content-Length": "5"},
+    )
+    assert resp.status_code == 413
+
+
+@pytest.mark.parametrize("declared", ["abc", "-1", "+5", "1_0"])
+def test_malformed_content_length_rejected_with_400(op_client, declared):
+    """A malformed Content-Length is a bad request, not an oversized one.
+    int() alone would accept the signed and underscored forms."""
+    resp = op_client.post(
+        "/oauth/token",
+        content=b"grant_type=authorization_code",
+        headers={"Content-Length": declared},
+    )
+    assert resp.status_code == 400
+
+
+def test_oversigned_userinfo_body_rejected_with_413(op_client):
+    resp = op_client.post(
+        "/oauth/userinfo",
+        content=b"{" + b"a" * (MAX_REQUEST_BODY_BYTES + 1),
+        headers={"Content-Length": str(MAX_REQUEST_BODY_BYTES + 1 + 1)},
+    )
+    assert resp.status_code == 413
+
+
+def test_token_body_malformed_utf8_does_not_500(op_client):
+    resp = op_client.post(
+        "/oauth/token",
+        content=b"\xff\xfe grant_type=authorization_code",
+    )
+    assert resp.status_code < 500
+
+
+def test_userinfo_post_non_dict_json_does_not_500(op_client):
+    code = _mint_code()
+    body = _exchange(op_client, code).json()
+    for payload in ("[1, 2, 3]", '"just a string"', "42", "{invalid json"):
+        resp = op_client.post(
+            "/oauth/userinfo",
+            content=payload,
+            headers={
+                "Authorization": f"Bearer {body['access_token']}",
+                "Content-Type": "application/json",
+            },
+        )
+        assert resp.status_code < 500, (payload, resp.status_code)
+
+
+def test_userinfo_post_with_json_dict_works(op_client):
+    code = _mint_code()
+    body = _exchange(op_client, code).json()
+    resp = op_client.post(
+        "/oauth/userinfo",
+        content=b"{}",
+        headers={
+            "Authorization": f"Bearer {body['access_token']}",
+            "Content-Type": "application/json",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    info = resp.json()
+    assert info["sub"] == "abc123"
+    assert info["email"] == "alice@example.com"
+
+
+def test_small_token_request_within_cap_still_works(op_client):
+    code = _mint_code()
+    resp = _exchange(op_client, code)
+    assert resp.status_code == 200, resp.text
+    assert "id_token" in resp.json()
