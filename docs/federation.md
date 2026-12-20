@@ -327,5 +327,5 @@ docker compose -f docker-compose.vikunja.yml up -d --build
 
 RUN_INTEGRATION=1 TLS_CA=<server-ca.pem> \
   TLS_CLIENT_CERT=<client.crt> TLS_CLIENT_KEY=<client.key> \
-  poetry run pytest tests/integration/test_integration_vikunja.py -v
+  uv run pytest tests/integration/test_integration_vikunja.py -v
 ```

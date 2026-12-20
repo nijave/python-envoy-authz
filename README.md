@@ -20,14 +20,14 @@ See **[docs/federation.md](docs/federation.md)** for the full topology, the
 ## Run
 
 ```bash
-poetry install
+uv sync
 # Required env: FRIGATE_X_PROXY_SECRET, HA_CA_CERTIFICATE
 # Federation is OPT-IN: also set IDP_ISSUER, SECRET_KEY and PROVIDERS_FILE to
 # enable it (with any of them unset the service runs the mTLS + Frigate gate
 # only). See docs/federation.md for the full list, incl. OP_KEY_PATH.
 # Also required: TLS cert+key at TLS_CERT_PATH/TLS_KEY_PATH (the gRPC + OP HTTPS
 # servers will not start without them; defaults /var/lib/tls/tls.{crt,key}).
-poetry run python -m envoy_authz
+uv run python -m envoy_authz
 ```
 
 The service serves ext_authz gRPC on `GRPC_PORT` (default 5000, mTLS) and the
@@ -36,8 +36,8 @@ OP HTTPS endpoints on `HTTP_PORT` (default 5001).
 ## Test
 
 ```bash
-poetry run pytest                       # unit + in-process federation tests
-poetry run pytest tests/integration -v  # real-TLS gRPC suite (+ 1 skipped live test)
+uv run pytest                       # unit + in-process federation tests
+uv run pytest tests/integration -v  # real-TLS gRPC suite (+ 1 skipped live test)
 ```
 
 The live Vikunja integration test is skipped unless `RUN_INTEGRATION=1`; bring

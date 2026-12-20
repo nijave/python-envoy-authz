@@ -5,7 +5,6 @@
 # Python local envs / tooling
 .venv/
 venv/
-.poetry-venv/
 
 # Caches
 __pycache__/
