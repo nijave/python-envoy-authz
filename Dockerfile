@@ -1,7 +1,4 @@
-FROM python:3.15-slim
-
-ARG GRPC_HEALTH_PROBE_VERSION=v0.4.37
-ARG TARGETARCH
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -11,10 +8,10 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
         build-essential \
-    && curl -fsSLo /usr/local/bin/grpc_health_probe \
-        "https://github.com/grpc-ecosystem/grpc-health-probe/releases/download/${GRPC_HEALTH_PROBE_VERSION}/grpc_health_probe-linux-${TARGETARCH}" \
-    && chmod +x /usr/local/bin/grpc_health_probe \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/grpc-ecosystem/grpc-health-probe:v0.4.37@sha256:9068a47ef9e01022a3162cbd15ba449437dec47be79154d12a09a15cf8861388 \
+    /ko-app/grpc-health-probe /usr/local/bin/grpc_health_probe
 
 # Poetry is only needed at build time; install it to a system path so the
 # runtime user never depends on /root/.local/bin/poetry.
