@@ -40,3 +40,4 @@ docs/
 Dockerfile
 k8s.yaml
 renovate.json
+scripts/
