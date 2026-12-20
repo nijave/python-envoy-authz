@@ -25,10 +25,9 @@
             "pinDigests": true,
         },
         {
-            "description": "buf.build generated SDKs are not on PyPI; look them up on buf.build only, never on PyPI",
-            "matchDatasources": ["pypi"],
-            "matchPackageNames": ["envoyproxy-envoy-grpc-python"],
-            "registryUrls": ["https://buf.build/gen/python/simple/"],
+            "description": "Vendored .proto sources (vendir.yml); the vendir manager runs vendir sync, and the build regenerates the Python modules",
+            "matchManagers": ["vendir"],
+            "groupName": "envoy protos",
         },
         {
             "description": "uv is pinned as a container image in the Dockerfile and in CI",

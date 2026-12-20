@@ -9,8 +9,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "grpcio (>=1.76.0,<2.0.0)",
-    "grpcio-tools (>=1.76.0,<2.0.0)",
-    "envoyproxy-envoy-grpc-python (==1.86.0.1.20261028205545+5c0f5fe1eee2)",
+    # Runtime for the google.rpc modules the generated Envoy code imports.
+    "googleapis-common-protos (>=1.76.0,<2.0.0)",
     "protobuf (>=7.36.1,<8.0.0)",
     "pyopenssl (>=26.5.1,<26.6.0)",
     "python-json-logger (>=4.0.0,<5.0.0)",
@@ -36,25 +36,26 @@ dependencies = [
 [tool.uv]
 # An application, not a library: uv installs the dependencies only.
 package = false
-# With buf.build listed before PyPI, uv never looks on PyPI for a name that
-# buf serves, so a same-named PyPI package cannot replace a buf package
-# (dependency confusion). buf answers 404 for other names, so uv then falls
-# through to PyPI. This is the uv default; it is set here so a user-level
-# uv.toml cannot change it.
-index-strategy = "first-index"
-
-[[tool.uv.index]]
-name = "buf.build"
-url = "https://buf.build/gen/python"
 
 [dependency-groups]
+# scripts/gen_protos.py: compiles the vendored .proto files. Build time only;
+# the runtime image does not install it.
+codegen = [
+    "grpcio-tools (>=1.76.0,<2.0.0)",
+]
 dev = [
+    {include-group = "codegen"},
     "ruff (>=0.17.0,<0.18.0)",
     "pytest (>=9.2.0,<9.3.0)",
     "pytest-cov (>=6.0.0,<8.0.0)",
     "pre-commit (>=4.6.0,<5.0.0)",
     "respx (>=0.23.1,<0.24.0)"
 ]
+
+[tool.ruff.lint.isort]
+# Generated into the repository root by scripts/gen_protos.py (git-ignored);
+# without this, isort calls them first-party only when they exist.
+known-third-party = ["envoy", "udpa", "validate", "xds"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

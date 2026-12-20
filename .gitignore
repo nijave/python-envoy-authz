@@ -212,3 +212,9 @@ __marimo__/
 # publish the key that signs id_tokens.
 op_key.pem
 *.pem
+
+# Python modules generated from proto/ by scripts/gen_protos.py.
+/envoy/
+/udpa/
+/validate/
+/xds/
