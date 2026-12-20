@@ -1,3 +1,5 @@
+import traceback
+
 import pytest
 from pydantic import ValidationError
 
@@ -169,3 +171,39 @@ providers:
 """
     with pytest.raises(ValidationError):
         providers.load_providers(_write(tmp_path, text))
+
+
+# Short enough that pydantic does not truncate it out of the input repr; a
+# longer secret still leaks its tail.
+SECRET = "k9-Qx7v"
+
+
+def _rendered(exc: BaseException) -> str:
+    return "".join(traceback.format_exception(exc))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A missing field reports the provider entry as the input. Pydantic
+        # truncates the middle of a long repr but keeps the end, where
+        # extra.session_secret sits.
+        VIKUNJA_YAML.replace('    hosts: ["vikunja.example.com"]\n', "").replace(
+            '"hs256-shared-secret"', '"${PROVIDER_SECRET}"'
+        ),
+        # A wrong type reports the offending value as the input.
+        VIKUNJA_YAML.replace(
+            'session_secret: "hs256-shared-secret"',
+            'session_secret: ["${PROVIDER_SECRET}"]',
+        ),
+    ],
+    ids=["missing-field", "wrong-type"],
+)
+def test_validation_error_omits_interpolated_secrets(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("PROVIDER_SECRET", SECRET)
+    with pytest.raises(ValidationError) as excinfo:
+        providers.load_providers(_write(tmp_path, text))
+    rendered = _rendered(excinfo.value)
+    assert SECRET not in rendered
+    # The error still names the field that failed.
+    assert "providers.vikunja" in rendered
