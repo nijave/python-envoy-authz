@@ -279,6 +279,7 @@ never leak in repr/logs.
 | `HTTP_PORT` | `5001` | OP HTTPS port |
 | `TLS_CERT_PATH` | `/var/lib/tls/tls.crt` | gRPC server TLS cert |
 | `TLS_KEY_PATH` | `/var/lib/tls/tls.key` | gRPC server TLS key |
+| `GRPC_CLIENT_CA_PATH` | *(unset)* | PEM CA; with a value, gRPC callers must present a certificate it signed |
 
 **Federation is opt-in.** The service enables it only when you set all three of
 `IDP_ISSUER`, `SECRET_KEY` and `PROVIDERS_FILE`. Missing any one, the service

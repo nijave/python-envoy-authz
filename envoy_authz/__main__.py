@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from grpc_health.v1 import health, health_pb2
 
 from . import grpc_service
-from .config import Config, load_config
+from .config import Config, Settings, load_config
 from .grpc_service import register_services
 from .http_app import create_app
 from .telemetry import (
@@ -21,18 +21,29 @@ from .telemetry import (
 logger = logging.getLogger(__name__)
 
 
-def build_grpc_server(config: Config) -> tuple[grpc.Server, health.HealthServicer]:
-    s = config.settings
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=s.grpc_max_workers))
-    health_servicer = register_services(server, config)
-
+def _grpc_server_credentials(s: Settings) -> grpc.ServerCredentials:
     with open(s.tls_key_path, "rb") as f:
         private_key = f.read()
     with open(s.tls_cert_path, "rb") as f:
         certificate_chain = f.read()
+    pairs = [(private_key, certificate_chain)]
+    if s.grpc_client_ca_path is None:
+        return grpc.ssl_server_credentials(pairs)
 
-    credentials = grpc.ssl_server_credentials([(private_key, certificate_chain)])
-    server.add_secure_port(f"[::]:{s.grpc_port}", credentials)
+    with open(s.grpc_client_ca_path, "rb") as f:
+        client_ca = f.read()
+    if not client_ca.strip():
+        raise ValueError(f"GRPC_CLIENT_CA_PATH {s.grpc_client_ca_path} is empty")
+    return grpc.ssl_server_credentials(
+        pairs, root_certificates=client_ca, require_client_auth=True
+    )
+
+
+def build_grpc_server(config: Config) -> tuple[grpc.Server, health.HealthServicer]:
+    s = config.settings
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=s.grpc_max_workers))
+    health_servicer = register_services(server, config)
+    server.add_secure_port(f"[::]:{s.grpc_port}", _grpc_server_credentials(s))
     return server, health_servicer
 
 

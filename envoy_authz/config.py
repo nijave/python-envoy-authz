@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     http_port: int = 5001
     tls_cert_path: str = "/var/lib/tls/tls.crt"
     tls_key_path: str = "/var/lib/tls/tls.key"
+    # PEM CA for gRPC callers. When set, every caller must present a
+    # certificate it signed; when unset, the listener is server-only TLS.
+    grpc_client_ca_path: str | None = None
 
     def federation(self) -> "FederationSettings | None":
         """The federation config, or None when federation is not configured.

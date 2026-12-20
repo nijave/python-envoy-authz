@@ -30,8 +30,10 @@ uv sync
 uv run python -m envoy_authz
 ```
 
-The service serves ext_authz gRPC on `GRPC_PORT` (default 5000, mTLS) and the
-OP HTTPS endpoints on `HTTP_PORT` (default 5001).
+The service serves ext_authz gRPC on `GRPC_PORT` (default 5000, TLS) and the
+OP HTTPS endpoints on `HTTP_PORT` (default 5001). With `GRPC_CLIENT_CA_PATH`
+pointing at a CA certificate, gRPC callers must present a certificate that CA
+signed.
 
 ## Test
 

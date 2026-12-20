@@ -12,6 +12,7 @@ import datetime
 import types
 from unittest.mock import MagicMock
 
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -289,7 +290,7 @@ def _build_and_capture_pool(monkeypatch, tmp_path, ha_config, max_workers):
         main_module, "register_services", lambda server, config: MagicMock()
     )
     monkeypatch.setattr(
-        main_module.grpc, "ssl_server_credentials", lambda pairs: object()
+        main_module.grpc, "ssl_server_credentials", lambda pairs, **kwargs: object()
     )
 
     main_module.build_grpc_server(config)
@@ -307,3 +308,35 @@ def test_build_grpc_server_honours_configured_worker_count(
     monkeypatch, tmp_path, ha_config
 ):
     assert _build_and_capture_pool(monkeypatch, tmp_path, ha_config, 17) == 17
+
+
+def _settings_with_client_ca(tmp_path, ha_config, client_ca_path):
+    from tests.conftest import _SERVER_CERT, _SERVER_KEY, _pem_bytes, _pem_key
+
+    key = tmp_path / "tls.key"
+    cert = tmp_path / "tls.crt"
+    key.write_bytes(_pem_key(_SERVER_KEY))
+    cert.write_bytes(_pem_bytes(_SERVER_CERT))
+    return ha_config.settings.model_copy(
+        update={
+            "tls_key_path": str(key),
+            "tls_cert_path": str(cert),
+            "grpc_client_ca_path": str(client_ca_path),
+        }
+    )
+
+
+def test_grpc_credentials_refuse_an_empty_client_ca_file(tmp_path, ha_config):
+    """An empty CA file must stop startup, never fall back to accepting any
+    caller without a client certificate."""
+    ca = tmp_path / "client-ca.crt"
+    ca.write_bytes(b"\n")
+    settings = _settings_with_client_ca(tmp_path, ha_config, ca)
+    with pytest.raises(ValueError, match="GRPC_CLIENT_CA_PATH"):
+        main_module._grpc_server_credentials(settings)
+
+
+def test_grpc_credentials_refuse_a_missing_client_ca_file(tmp_path, ha_config):
+    settings = _settings_with_client_ca(tmp_path, ha_config, tmp_path / "missing.crt")
+    with pytest.raises(FileNotFoundError):
+        main_module._grpc_server_credentials(settings)
