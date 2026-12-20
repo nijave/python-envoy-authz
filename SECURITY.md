@@ -1,41 +1,81 @@
 # Security review — findings and status
 
-Review date: 2026-12-20
+Review date: 2026-12-20. Status as of 2026-12-20 18:15 UTC.
 
-Scope: static review of the `python-envoy-authz` application and its deployment
-in `nijave/vmubtkube-a` (`python-envoy-authz.yaml`, Contour `HTTPProxy`
-client-validation config, Vikunja integration, and homelab PKI/CRL wiring).
+Scope: the `python-envoy-authz` application and its deployment in
+`nijave/vmubtkube-a` (`python-envoy-authz.yaml`, Contour `HTTPProxy`
+client-validation config, Vikunja integration, homelab PKI/CRL wiring, and the
+image build and release path).
 
-Status values: **Fixed** (PR open/merged), **Partially fixed**, **Open**,
-**Accepted** (known tradeoff).
+Status values:
+
+- **Fixed**: the fix is merged and running.
+- **Merged**: the fix is merged but not running yet (see Deployment state).
+- **In review**: a fix PR is open and not merged.
+- **Partial**: the fix PRs cover part of the finding.
+- **Open**: no fix PR exists.
+- **Accepted**: a known trade-off.
+- **Not a vulnerability**: the reported behavior does not occur.
+
+## Deployment state
+
+- The running image predates every application fix below. The image that
+  contains them is built by the `main` pipeline and reaches the cluster when
+  the image digest in `vmubtkube-a` is updated.
+- [#1714](https://github.com/nijave/vmubtkube-a/pull/1714) is applied to the
+  Deployment. Its pods crash until the new image is deployed, because the
+  current image's entrypoint is under `/root`. The previous pods keep serving.
+- Argo CD's sync is waiting for that rollout, so the merged
+  [#1711](https://github.com/nijave/vmubtkube-a/pull/1711) and
+  [#1713](https://github.com/nijave/vmubtkube-a/pull/1713) are not applied
+  yet.
 
 ## Findings
 
 | # | Finding | Severity | Status | PRs / notes |
 |---|---------|----------|--------|-------------|
-| 1 | Injected `Authorization` and `X-Proxy-Secret` headers used Envoy's default `APPEND_IF_EXISTS_OR_ADD`, so a client-supplied header could shadow the injected credential. | High | **Fixed** | [#80](https://github.com/nijave/python-envoy-authz/pull/80) — both request-header injections now use `OVERWRITE_IF_EXISTS_OR_ADD`; regression tests added. |
-| 2 | The ext_authz gRPC service has no transport client authentication and trusts caller-supplied `attributes.source.certificate`; its ClusterIP was reachable by all pods/LAN, allowing direct `Check()` calls that leak `X-Proxy-Secret` or mint federated Vikunja bearers with any valid CA-signed leaf PEM. | High | **Fixed (mitigated)** | [#1711](https://github.com/nijave/vmubtkube-a/pull/1711) — Ingress NetworkPolicy allows gRPC (5000) only from Contour Envoy pods and OP (5001) only from Vikunja pods. Contour's `ExtensionService` API has no client-certificate field, so transport auth remains server-only TLS; the NetworkPolicy is the caller boundary. |
-| 3 | Certificate revocation was not enforced: `HA_CRL` was commented out and no HTTPProxy set `crlSecret`; the app also skipped expired/empty CRLs (fail-open). | High | **Fixed** | [#1712](https://github.com/nijave/vmubtkube-a/pull/1712) wires `HA_CRL` from `projectcontour/pki-crl` and adds `crlSecret` to all HA-mTLS HTTPProxies via a `TLSCertificateDelegation`. [#81](https://github.com/nijave/python-envoy-authz/pull/81) makes expired, empty, or invalid configured CRLs fail startup closed. |
-| 4 | Authorization is a global "any valid HA certificate" gate: service certs (`sleep-worker`, `blackbox-exporter`) and any device cert pass every mTLS-fronted app; the Frigate proxy injects `x-forwarded-user: admin` for every allowed request. | High | **Open** | Per-application Cedar policy implementation is open in [#79](https://github.com/nijave/python-envoy-authz/pull/79) but not merged. Until it lands, every valid HA client cert remains accepted across all mTLS vhosts and Frigate admin identity headers remain unconditional. |
-| 5 | Vikunja's Service published a plain-HTTP LAN DNS name (`vikunja.k8s.somemissing.info`) via external-dns, bypassing the Contour mTLS/ext_authz gate. | Medium | **Fixed** | [#1713](https://github.com/nijave/vmubtkube-a/pull/1713) removes the external-dns annotation and updates comments. Existing DNS record may need external-dns prune/sync confirmation. |
-| 6 | The unauthenticated Frigate `/api/metrics` bypass allowed any source, exposing metrics on an internet-facing hostname. | Medium | **Fixed** | [#82](https://github.com/nijave/python-envoy-authz/pull/82) restricts the no-cert bypass to RFC1918 IPv4 sources (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`); missing, public, IPv6, or malformed sources fail closed. Cert-authenticated requests remain unaffected. |
-| 7 | OP endpoints read unbounded request bodies before authentication (OOM DoS on port 5001) and FastAPI docs/openapi endpoints were exposed. | Medium | **Fixed (body cap/docs); residual availability risk** | [#83](https://github.com/nijave/python-envoy-authz/pull/83) disables `/docs`, `/redoc`, `/openapi.json` and enforces a 16 KiB capped body reader on `/oauth/token` and POST `/oauth/userinfo`. Residual: the 15s httpx Vikunja timeout is still longer than the 5s Contour ext_authz response timeout, so authenticated bursts can pin worker threads after Envoy cancels. |
-| 8 | Full request paths (including OAuth `code`/`state` and other query secrets) were written to INFO logs and `authz.path` span attributes. | Medium | **Fixed** | [#84](https://github.com/nijave/python-envoy-authz/pull/84) strips query strings and caps logged/traced paths at 256 chars; routing still uses the raw path. |
-| 9 | Container ran as root with permissive security context and loose secret modes; build image also retains `build-essential`/`curl`, uses an unpinned base tag, and installs Poetry/grpc_health_probe without checksum verification. | Medium | **Partially fixed** | Non-root/permissions fixed by [#85](https://github.com/nijave/python-envoy-authz/pull/85) (UID/GID 1000, `USER app`, OP key loader accepts read-only 0440 mounts) and [#1714](https://github.com/nijave/vmubtkube-a/pull/1714) (`runAsNonRoot`, `fsGroup`, dropped caps, read-only rootfs, `automountServiceAccountToken: false`, 0440 secret modes). Remaining image-build hardening (pinned base digest, checksum verification, removing build tooling) is **Open**. |
-| 10 | `.dockerignore` did not exclude `.env`/`.env.*`, `.superpowers/`, `.claude/`, or `.coverage`, while `COPY . /app` copies the build context and the app loads `.env`. | Medium/Low | **Fixed** | [#86](https://github.com/nijave/python-envoy-authz/pull/86) adds the exclusions. |
+| 1 | Injected `Authorization` and `X-Proxy-Secret` headers were reported to append after a client-supplied header. | — | **Not a vulnerability** | Envoy (v1.40.2 and `main`) applies `OkHttpResponse.headers` through `copyHeaderFieldIntoResponse`, which reads only `append` and ignores `append_action`. With `append` unset the header is overwritten. [#80](https://github.com/nijave/python-envoy-authz/pull/80) adds tests that keep `append` unset. |
+| 2 | The ext_authz gRPC server uses TLS without client authentication and trusts the caller's `attributes.source.certificate`, `host` and `source.address`. Its ClusterIP is reachable from every pod and from the LAN. A direct `Check()` caller can read `X-Proxy-Secret` without a certificate, or get a federated Vikunja bearer with any CA-signed leaf certificate (no private key needed). | Critical | **Merged** | Reachability was confirmed from the LAN on 2026-12-20. [#1711](https://github.com/nijave/vmubtkube-a/pull/1711) adds an ingress NetworkPolicy (5000 from Envoy, 5001 from Vikunja); re-test from the LAN after it is applied. **Open:** client authentication on the gRPC listener. Contour 1.33 applies `tls.envoy-client-certificate` to ExtensionService clusters, so this is possible. Use a client certificate that no other workload can obtain. **Open:** rotate `FRIGATE_X_PROXY_SECRET` after the NetworkPolicy is live. |
+| 3 | Certificate revocation was not enforced. `HA_CRL` was commented out, no HTTPProxy set `crlSecret`, and the app skipped an expired or empty CRL. | High | **Partial** | [#81](https://github.com/nijave/python-envoy-authz/pull/81) (merged) makes an expired, empty, invalid or `nextUpdate`-less CRL stop startup. [#1712](https://github.com/nijave/vmubtkube-a/pull/1712) (in review) wires `HA_CRL` and `crlSecret` on all seven HA-mTLS HTTPProxies. After both are live, an expired CRL denies every client certificate and stops new authz pods from starting. **Open:** alert on the CRL `nextUpdate` before merging #1712. Device certificates are valid for 20 years. |
+| 4 | Authorization accepts any valid HA client certificate on every mTLS-fronted host, including service certificates (`sleep-worker`, `blackbox-exporter`) whose keys are stored in other namespaces. The Frigate HTTPProxy sets admin identity headers on every allowed request. | High | **Open** | Per-application Cedar policies: [#79](https://github.com/nijave/python-envoy-authz/pull/79), [#1635](https://github.com/nijave/vmubtkube-a/pull/1635). |
+| 5 | Vikunja serves plain HTTP on a LAN-routable ClusterIP, which bypasses the mTLS and ext_authz path. | Medium | **Partial** | [#1713](https://github.com/nijave/vmubtkube-a/pull/1713) (merged) removes the external-dns name only. The ClusterIP stays reachable from the LAN over plain HTTP (confirmed 2026-12-20). **Open:** a NetworkPolicy that limits Vikunja ingress to Envoy and python-envoy-authz. |
+| 6 | The anonymous Frigate `/api/metrics` bypass applied to any source, including internet clients. | Low | **Merged** | [#82](https://github.com/nijave/python-envoy-authz/pull/82) limits the bypass to RFC1918 IPv4 sources. This is effective because the Envoy LoadBalancer Service keeps client IPs (`externalTrafficPolicy: Local`). A direct gRPC caller can set any `source.address`, so finding 2 still applies. |
+| 7 | The OP endpoints read request bodies of any size before authentication, which risks an out-of-memory restart. FastAPI docs and OpenAPI endpoints were exposed. | Medium | **Merged** | [#83](https://github.com/nijave/python-envoy-authz/pull/83) disables the docs endpoints, caps OP request bodies at 16 KiB (413), and rejects a malformed `Content-Length` (400). Residual: the 15 s Vikunja client timeout is longer than the 5 s ext_authz timeout, so slow federation calls keep worker threads busy after Envoy gives up. |
+| 8 | Full request paths, including OAuth `code`/`state` and other query parameters, went to INFO logs and the `authz.path` span attribute. | Low | **Merged** | [#84](https://github.com/nijave/python-envoy-authz/pull/84) strips query strings and caps the length. Residual: Envoy's access log and Envoy tracing still record the full path. The DEBUG header dump still includes `:path` and `referer`. Certificate emails and names are still logged at INFO and recorded on spans. |
+| 9 | The container ran as root without a hardened security context, and the image keeps build tooling and unverified downloads. | Medium | **Partial** | [#85](https://github.com/nijave/python-envoy-authz/pull/85) and [#1714](https://github.com/nijave/vmubtkube-a/pull/1714) (both merged) run as UID 1000 with a read-only root filesystem and no capabilities; see Deployment state. **Open:** the `curl \| python3` Poetry installer, the `grpc_health_probe` download without a checksum, build tools in the runtime image, the base image digest pin, and `chown -R app:app /app`, which lets the runtime user write its own code. |
+| 10 | `.dockerignore` did not exclude `.env`, `.env.*`, `.superpowers/`, `.claude/` or `.coverage`. | Low | **Merged** | [#86](https://github.com/nijave/python-envoy-authz/pull/86) takes effect from the next image build. This affected local builds only, because CI builds from a clean checkout. |
+| 11 | A new image digest reaches production without human review. Renovate tracks this image's `latest` digest, Mergify merges Renovate PRs in `vmubtkube-a` after CI passes, and Argo CD syncs automatically. The registry accepts pushes without authentication. | High | **Open** | Require authentication to push, exclude this image from automatic merging, or sign images in CI and verify the signature before deploy. Confirm that Woodpecker requires approval for pull requests from forks. |
+| 12 | The authz pod holds Vikunja's `service.secret` (HS256), which can sign a token for any Vikunja user. Only the incoming-bearer pass-through step uses it. The Vikunja reader ServiceAccount can read all keys of `vikunja-federation`, including `op-code-secret`. | Medium | **Open** | Always inject the cached or refreshed bearer and remove `VIKUNJA_SESSION_SECRET` from this pod. Split `op-code-secret` into its own Secret. |
+| 13 | `buf.build` is a `supplemental` Poetry source, so Poetry looks on PyPI first. The buf packages' transitive dependencies use open version ranges, so a lock refresh could resolve a same-named package from PyPI. | Medium | **Open** | Declare the buf packages with an explicit `buf.build` source, or check the `[package.source]` blocks in every lock-file update. |
+| 14 | The native-app token responses and the authorize redirect do not send `Cache-Control: no-store` (RFC 6749 §5.1). | Low | **Open** | `_json_response` and `_app_authorize` in `envoy_authz/grpc_service.py`. |
 
-## Additional residual risks / notes
+## Residual risks
 
-These were noted during the review and are not covered by the fix PRs above:
-
-- **Stateless token revocation:** OP access tokens (1h), OP refresh tokens (30d), and app refresh tokens (30d) are signed self-contained blobs with no server-side revocation; rotation does not invalidate the previous refresh token. Auth-code single-use `jti` tracking is per replica, so cross-replica replay is possible within the code TTL (120s in deployment) if a code is captured. This is a documented multi-replica tradeoff. **Status: Accepted.**
-- **Plaintext in-cluster Vikunja calls:** `VIKUNJA_API_BASE` uses `http://vikunja.default.svc.cluster.local`; federation/refresh traffic (refresh cookie, auth codes, tokens) is cleartext inside the cluster. No NetworkPolicy egress restriction is in place for this workload. **Status: Accepted / monitor.**
-- **OP signing key:** RSA 2048-bit, 10-year certificate with `rotationPolicy: Never`, shared by both replicas; anyone reading the Secret can mint id_tokens. Key file handling is `0600`/no key in git/image. **Status: Accepted / monitor.**
-- **Identity `uid` charset:** `identity.py` bounds UID length/whitespace but does not restrict characters; it is used as OIDC `sub`/`preferred_username`, cache key, and log value. Current PKI values are safe; stricter validation is part of the proposed Cedar design. **Status: Open (hardening).**
-- **Provider validation errors:** malformed `providers.yaml` can include truncated provider input (including secret prefixes) in a Pydantic `ValidationError` at startup. **Status: Open (hardening).**
-- **Image registry:** the private registry accepts unauthenticated pushes and is LAN-only; deployed images are digest-pinned, and Renovate digest updates are PR-gated. **Status: Accepted (mitigated by digest pinning + review).**
+- **Stateless tokens:** OP access tokens (1 h), OP refresh tokens (30 days)
+  and app refresh tokens (30 days) are signed blobs with no server-side
+  revocation. A rotated refresh token stays valid until its TTL. Auth-code
+  single use is tracked per replica, so with two replicas and a 120 s code
+  TTL, a captured code can be redeemed twice. Redeeming an OP code also needs
+  the client secret. **Accepted.**
+- **Plaintext hops:** federation and refresh calls to
+  `http://vikunja.default.svc.cluster.local` are cleartext inside the cluster.
+  The Frigate HTTPProxy upstream has no TLS, so `X-Proxy-Secret` and the
+  admin identity headers cross the LAN in cleartext to the Home Assistant
+  host. **Open.**
+- **OP signing key:** RSA 2048 with `rotationPolicy: Never`, shared by both
+  replicas. Anyone who can read the Secret can sign id_tokens.
+  **Accepted / monitor.**
+- **Sessions after revocation:** Vikunja sessions and API tokens created
+  through a certificate stay valid after that certificate is revoked.
+  **Accepted / monitor.**
+- **Identity `uid` charset:** `identity.py` limits UID length and whitespace
+  but not its characters. The UID is used as the OIDC `sub`, the cache key and
+  in logs. The Cedar design adds stricter validation. **Open (hardening).**
+- **Provider validation errors:** a malformed `providers.yaml` can put part
+  of a secret value into a Pydantic `ValidationError` at startup.
+  **Open (hardening).**
 
 ## Verification references
 
-- Application gates: `PYTHONPATH=$PWD .venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/ruff format --check envoy_authz tests` (note: repo-wide `ruff format --check` has pre-existing markdown formatting drift under `docs/superpowers/`).
-- Manifest gates: `sh .ci/validate.sh`.
+- Application: `PYTHONPATH=$PWD .venv/bin/pytest -q`, `.venv/bin/ruff check .`.
+- Manifests: `sh .ci/validate.sh` in `vmubtkube-a`.
