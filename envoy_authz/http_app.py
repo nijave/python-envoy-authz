@@ -13,7 +13,12 @@ from fastapi import FastAPI
 def create_app(
     lifespan=None, op_key_path: str | None = None, federation=None
 ) -> FastAPI:
-    app = FastAPI(lifespan=lifespan)
+    app = FastAPI(
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.get("/healthz")
     async def healthz():
