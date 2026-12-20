@@ -19,8 +19,10 @@
             "groupName": "python dev dependencies",
         },
         {
+            "description": "Pin every build and CI image by digest; Renovate updates tag and digest together",
             "matchManagers": ["dockerfile", "woodpecker"],
             "groupName": "container images",
+            "pinDigests": true,
         },
         {
             "description": "buf.build generated SDKs are not on PyPI; look them up on buf.build only, never on PyPI",
