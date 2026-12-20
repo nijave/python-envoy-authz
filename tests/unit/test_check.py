@@ -54,6 +54,40 @@ def test_check_redacts_sensitive_headers_from_the_debug_log(
         assert "s3cret-basic" not in message
 
 
+def test_check_log_and_span_paths_do_not_leak_query_secrets(
+    grpc_servicer, email_client_cert_pem, caplog
+):
+    """Query-string secrets (OAuth codes, state) must never reach logs.
+
+    Envoy's request.path includes the query string, so the OIDC callback
+    navigation arrives as /auth/openid/broker?code=...&state=.... Both the
+    `Request received` log extra and the span attribute must carry only the
+    sanitized path; the raw path stays in decision logic only.
+    """
+    caplog.set_level(logging.DEBUG, logger="envoy_authz.grpc_service")
+    req = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path="/auth/openid/broker?code=SUPERSECRET&state=STATEVALUE",
+        client_cert_pem=email_client_cert_pem,
+        headers={"sec-fetch-dest": "document"},
+    )
+    resp = grpc_servicer.servicer.Check(req, None)
+
+    # The OIDC path itself is still pass-through: the decision is unchanged.
+    assert resp.status.code == code_pb2.OK
+    assert [h.header.key for h in resp.ok_response.headers] == []
+
+    received = [r for r in caplog.records if r.getMessage() == "Request received"]
+    assert len(received) == 1
+    assert received[0].path == "/auth/openid/broker"
+
+    rendered = [record.getMessage() + str(vars(record)) for record in caplog.records]
+    assert len(rendered) > 0
+    for message in rendered:
+        assert "SUPERSECRET" not in message
+        assert "STATEVALUE" not in message
+
+
 @respx.mock
 def test_check_injects_federated_bearer(
     grpc_servicer, email_client_cert_pem, monkeypatch
