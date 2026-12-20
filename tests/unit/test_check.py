@@ -85,6 +85,41 @@ def test_check_injects_federated_bearer(
     assert added["Authorization"] == f"Bearer {bearer}"
 
 
+@respx.mock
+def test_check_federated_bearer_overwrites_client_authorization_header(
+    grpc_servicer, email_client_cert_pem, monkeypatch
+):
+    # Envoy applies OkHttpResponse.headers by the deprecated `append` field
+    # alone and ignores `append_action`. Unset `append` overwrites a
+    # client-supplied Authorization header; `append=true` would add ours after
+    # it, letting upstream read another user's bearer first.
+    monkeypatch.setenv("SECRET_KEY", "test-secret-key")
+    import jwt as pyjwt
+
+    bearer = pyjwt.encode(
+        {"id": "1", "exp": int(time.time()) + 600, "type": "access"},
+        "test-secret-key",
+        algorithm="HS256",
+    )
+    respx.post("http://localhost:3456/api/v1/auth/openid/broker/callback").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"set-cookie": "vikunja_refresh_token=fresh-rt; HttpOnly"},
+            json={"token": bearer},
+        )
+    )
+    req = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path="/api/v1",
+        client_cert_pem=email_client_cert_pem,
+    )
+    resp = grpc_servicer.servicer.Check(req, None)
+    assert resp.status.code == code_pb2.OK
+    injected = [h for h in resp.ok_response.headers if h.header.key == "Authorization"]
+    assert len(injected) == 1
+    assert not injected[0].HasField("append")
+
+
 def test_check_allows_through_when_get_bearer_returns_none(
     grpc_servicer, email_client_cert_pem, monkeypatch
 ):
@@ -352,6 +387,26 @@ def test_is_rfc1918_ipv4_fail_closed(grpc_servicer, check_request):
     req = check_request(host=grpc_service.FRIGATE_HOST, path="/api/metrics")
     resp = grpc_servicer.servicer.Check(req, None)
     assert resp.status.code == code_pb2.PERMISSION_DENIED
+
+
+def test_check_frigate_x_proxy_secret_overwrites_existing_header(
+    grpc_servicer, trusted_client_cert_pem, frigate_secret
+):
+    # Envoy applies OkHttpResponse.headers by `append` alone (see the
+    # Authorization test above). `append=true` would leave a client-supplied
+    # X-Proxy-Secret ahead of the trusted one.
+    from envoy_authz import grpc_service
+
+    req = grpc_servicer.check_request(
+        host=grpc_service.FRIGATE_HOST,
+        path="/api/other",
+        client_cert_pem=trusted_client_cert_pem,
+    )
+    resp = grpc_servicer.servicer.Check(req, None)
+    assert resp.status.code == code_pb2.OK
+    injected = [h for h in resp.ok_response.headers if h.header.key == "X-Proxy-Secret"]
+    assert injected[0].header.value == frigate_secret
+    assert not injected[0].HasField("append")
 
 
 def test_unlisted_host_is_allowed_without_injection(

@@ -256,6 +256,7 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             if host == FRIGATE_HOST:
                 return_headers.append(
                     HeaderValueOption(
+                        append_action=HeaderValueOption.OVERWRITE_IF_EXISTS_OR_ADD,
                         header=HeaderValue(
                             key="X-Proxy-Secret",
                             value=self._config.frigate_proxy_secret,
@@ -389,6 +390,7 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
                     if upstream is not None:
                         return_headers.append(
                             HeaderValueOption(
+                                append_action=HeaderValueOption.OVERWRITE_IF_EXISTS_OR_ADD,
                                 header=HeaderValue(
                                     key="Authorization",
                                     value=f"Bearer {upstream}",
