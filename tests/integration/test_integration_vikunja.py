@@ -6,7 +6,7 @@ Skipped unless ``RUN_INTEGRATION=1``. Bring up the stack with::
     RUN_INTEGRATION=1 \\
         TLS_CA=<server-ca.pem> \\
         TLS_CLIENT_CERT=<client.crt> TLS_CLIENT_KEY=<client.key> \\
-        poetry run pytest tests/integration/test_integration_vikunja.py -v
+        uv run pytest tests/integration/test_integration_vikunja.py -v
 
 The mTLS material is operator-supplied (not the in-process test PKI, whose key
 is never exposed and whose CA is random per session). The client cert must be
