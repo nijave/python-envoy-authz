@@ -57,6 +57,25 @@ def _is_rfc1918_ipv4(address: str) -> bool:
 # Headers never emitted to logs (they may carry a bearer / refresh cookie).
 _SENSITIVE_HEADERS = frozenset(("authorization", "proxy-authorization", "cookie"))
 
+# The raw Envoy path (which includes the query string) is sanitized before it
+# reaches any log record or span attribute: the query can carry OAuth codes,
+# state and other secrets, and an unbounded path would bloat telemetry. The
+# sanitized value is telemetry-only; all decision logic keeps the raw path.
+_MAX_LOGGED_PATH_LENGTH = 256
+_LOGGED_PATH_ELLIPSIS = "..."
+
+
+def _sanitize_path(path: str) -> str:
+    """Strip the query string and cap the length for logging/tracing."""
+    sanitized = path.split("?", 1)[0]
+    if len(sanitized) > _MAX_LOGGED_PATH_LENGTH:
+        return (
+            sanitized[: _MAX_LOGGED_PATH_LENGTH - len(_LOGGED_PATH_ELLIPSIS)]
+            + _LOGGED_PATH_ELLIPSIS
+        )
+    return sanitized
+
+
 # Federation is OPT-IN (see config.Settings.federation): when it is not
 # configured the lifespan never calls init_federator, these stay None, and Check
 # behaves exactly as it did before federation existed — mTLS allow gate plus the
@@ -152,7 +171,7 @@ def _record_span(
     try:
         span.set_attribute("authz.allowed", allowed)
         span.set_attribute("authz.host", host)
-        span.set_attribute("authz.path", path)
+        span.set_attribute("authz.path", _sanitize_path(path))
         span.set_attribute("authz.frigate_metrics_bypass", frigate_bypass)
         if client_cert is not None:
             identity = parse_client_identity(client_cert).model_dump(exclude_none=True)
@@ -181,7 +200,7 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             "Request received",
             extra={
                 "host": request.attributes.request.http.host,
-                "path": path,
+                "path": _sanitize_path(path),
                 "principal": request.attributes.source.principal,
             },
         )
