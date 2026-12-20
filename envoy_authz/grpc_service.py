@@ -476,6 +476,10 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
                     HeaderValueOption(
                         header=HeaderValue(key="Location", value=location),
                     ),
+                    # The Location carries a live authorization code.
+                    HeaderValueOption(
+                        header=HeaderValue(key="Cache-Control", value="no-store"),
+                    ),
                 ],
             ),
         )
@@ -557,6 +561,10 @@ def _json_response(status_code, obj: dict):
             headers=[
                 HeaderValueOption(
                     header=HeaderValue(key="Content-Type", value="application/json"),
+                ),
+                # RFC 6749 5.1: token responses must not be cached.
+                HeaderValueOption(
+                    header=HeaderValue(key="Cache-Control", value="no-store"),
                 ),
             ],
             body=json.dumps(obj),

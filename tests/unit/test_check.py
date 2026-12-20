@@ -606,6 +606,51 @@ def test_check_app_token_returns_federated_bearer_as_json(
     assert body["access_token"] == bearer
     assert body["token_type"] == "Bearer"
     assert body["refresh_token"]
+    headers = {h.header.key: h.header.value for h in tresp.denied_response.headers}
+    assert headers["Cache-Control"] == "no-store"
+
+
+def test_check_app_authorize_redirect_and_oauth_errors_are_not_cacheable(
+    grpc_servicer, email_client_cert_pem
+):
+    """The 302 carries a live code in Location and the token leg's errors share
+    the token response builder; neither may be stored by a cache."""
+    import json
+
+    challenge = _s256_challenge("a" * 64)
+    areq = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path=(
+            "/oauth/authorize?response_type=code&client_id=vikunja-flutter"
+            "&redirect_uri=vikunja-flutter%3A%2F%2Fcallback"
+            f"&code_challenge={challenge}&code_challenge_method=S256&state=s"
+        ),
+        client_cert_pem=email_client_cert_pem,
+        headers={"sec-fetch-dest": "document"},
+    )
+    aresp = grpc_servicer.servicer.Check(areq, None)
+    assert aresp.denied_response.status.code == http_status_pb2.StatusCode.Found
+    aheaders = {h.header.key: h.header.value for h in aresp.denied_response.headers}
+    assert aheaders["Cache-Control"] == "no-store"
+
+    treq = grpc_servicer.check_request(
+        host="vikunja.example.com",
+        path="/api/v1/oauth/token",
+        client_cert_pem=email_client_cert_pem,
+        headers={"content-type": "application/json"},
+    )
+    treq.attributes.request.http.method = "POST"
+    treq.attributes.request.http.body = json.dumps(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "not-a-signed-token",
+            "client_id": "vikunja-flutter",
+        }
+    )
+    tresp = grpc_servicer.servicer.Check(treq, None)
+    assert json.loads(tresp.denied_response.body)["error"] == "invalid_grant"
+    theaders = {h.header.key: h.header.value for h in tresp.denied_response.headers}
+    assert theaders["Cache-Control"] == "no-store"
 
 
 @respx.mock
