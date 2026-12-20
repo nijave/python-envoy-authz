@@ -1,3 +1,4 @@
+import pytest
 from authlib.common.security import generate_token
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from joserfc import jwt
@@ -214,6 +215,18 @@ def test_oversized_token_body_rejected_with_413_misleading_length(op_client):
         headers={"Content-Length": "5"},
     )
     assert resp.status_code == 413
+
+
+@pytest.mark.parametrize("declared", ["abc", "-1", "+5", "1_0"])
+def test_malformed_content_length_rejected_with_400(op_client, declared):
+    """A malformed Content-Length is a bad request, not an oversized one.
+    int() alone would accept the signed and underscored forms."""
+    resp = op_client.post(
+        "/oauth/token",
+        content=b"grant_type=authorization_code",
+        headers={"Content-Length": declared},
+    )
+    assert resp.status_code == 400
 
 
 def test_oversigned_userinfo_body_rejected_with_413(op_client):

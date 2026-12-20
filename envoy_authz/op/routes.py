@@ -20,26 +20,27 @@ MAX_REQUEST_BODY_BYTES = 16 * 1024
 router = APIRouter()
 
 
-async def _read_body_capped(request: Request) -> bytes | None:
-    """Read the request body under ``MAX_REQUEST_BODY_BYTES``, else ``None``.
+async def _read_body_capped(request: Request) -> bytes:
+    """Read the request body, capped at ``MAX_REQUEST_BODY_BYTES``.
 
-    Two layers: reject a declared oversized Content-Length before buffering
-    anything, then stream chunks with a running byte cap so a body sent
-    chunked or with a misleading Content-Length is still bounded.
+    Two layers: reject a malformed (400) or oversized (413) Content-Length
+    before buffering anything, then stream chunks with a running byte cap so a
+    body sent chunked or with a misleading Content-Length is still bounded.
     """
     declared = request.headers.get("content-length")
     if declared is not None:
-        try:
-            if int(declared) > MAX_REQUEST_BODY_BYTES:
-                return None
-        except ValueError:
-            return None
+        # int() also accepts signs, whitespace and underscores; RFC 9110
+        # allows only ASCII digits here.
+        if not (declared.isascii() and declared.isdigit()):
+            raise HTTPException(status_code=400, detail="invalid Content-Length")
+        if int(declared) > MAX_REQUEST_BODY_BYTES:
+            raise _body_too_large()
     received = 0
     chunks: list[bytes] = []
     async for chunk in request.stream():
         received += len(chunk)
         if received > MAX_REQUEST_BODY_BYTES:
-            return None
+            raise _body_too_large()
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -96,8 +97,6 @@ def _parse_form(body: bytes) -> dict:
 @router.post("/oauth/token")
 async def issue_token(request: Request):
     body = await _read_body_capped(request)
-    if body is None:
-        raise _body_too_large()
     data = _parse_form(body)
     return op_server.server.create_token_response((request, data))
 
@@ -106,8 +105,6 @@ async def issue_token(request: Request):
 async def userinfo(request: Request):
     if request.method == "POST":
         raw = await _read_body_capped(request)
-        if raw is None:
-            raise _body_too_large()
         try:
             data = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
