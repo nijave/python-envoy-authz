@@ -5,16 +5,6 @@
     "schedule": ["before 6am on monday"],
     "labels": ["dependencies"],
     "lockFileMaintenance": {"enabled": true, "schedule": ["before 6am on monday"]},
-    "customManagers": [
-        {
-            "customType": "regex",
-            "description": "Poetry version pinned in CI and the image build",
-            "managerFilePatterns": ["/^\\.woodpecker\\.yaml$/", "/^Dockerfile$/"],
-            "matchStrings": ["(?:poetry==|POETRY_VERSION=)(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-            "depNameTemplate": "poetry",
-            "datasourceTemplate": "pypi",
-        },
-    ],
     "packageRules": [
         {
             "matchUpdateTypes": ["minor", "patch"],
@@ -22,10 +12,10 @@
             "automerge": false,
             "groupName": "minor and patch updates",
         },
-        {"matchManagers": ["poetry"], "groupName": "python dependencies"},
+        {"matchManagers": ["pep621"], "groupName": "python dependencies"},
         {
-            "matchManagers": ["poetry"],
-            "matchDepTypes": ["dev", "dev-dependencies"],
+            "matchManagers": ["pep621"],
+            "matchDepTypes": ["dependency-groups"],
             "groupName": "python dev dependencies",
         },
         {
@@ -33,15 +23,15 @@
             "groupName": "container images",
         },
         {
-            "description": "buf.build generated SDKs are not on PyPI; the poetry manager ignores tool.poetry.source for [project] deps",
+            "description": "buf.build generated SDKs are not on PyPI; look them up on buf.build only, never on PyPI",
             "matchDatasources": ["pypi"],
             "matchPackageNames": ["envoyproxy-envoy-grpc-python"],
             "registryUrls": ["https://buf.build/gen/python/simple/"],
         },
         {
-            "matchManagers": ["custom.regex"],
-            "matchPackageNames": ["poetry"],
-            "groupName": "poetry",
+            "description": "uv is pinned as a container image in the Dockerfile and in CI",
+            "matchDepNames": ["ghcr.io/astral-sh/uv"],
+            "groupName": "uv",
         },
     ],
 }
