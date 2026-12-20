@@ -177,51 +177,6 @@ wheels = [
 ]
 
 [[package]]
-name = "cncf-xds-grpc-python"
-version = "1.86.0.1.20260123205629+2456e1dfc066"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "cncf-xds-protocolbuffers-python" },
-    { name = "envoyproxy-protoc-gen-validate-grpc-python" },
-    { name = "google-cel-spec-grpc-python" },
-    { name = "googleapis-googleapis-grpc-python" },
-    { name = "grpcio" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/cncf-xds-grpc-python/cncf_xds_grpc_python-1.86.0.1.20260123205629+2456e1dfc066-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "cncf-xds-protocolbuffers-pyi"
-version = "36.2.0.1.20260123205629+2456e1dfc066"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-pyi" },
-    { name = "google-cel-spec-protocolbuffers-pyi" },
-    { name = "googleapis-googleapis-protocolbuffers-pyi" },
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/cncf-xds-protocolbuffers-pyi/cncf_xds_protocolbuffers_pyi-36.2.0.1.20260123205629+2456e1dfc066-py3-none-any.whl", upload-time = "2026-09-19T01:44:49Z" },
-]
-
-[[package]]
-name = "cncf-xds-protocolbuffers-python"
-version = "36.2.0.1.20260123205629+2456e1dfc066"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "cncf-xds-protocolbuffers-pyi" },
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-python" },
-    { name = "google-cel-spec-protocolbuffers-python" },
-    { name = "googleapis-googleapis-protocolbuffers-python" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/cncf-xds-protocolbuffers-python/cncf_xds_protocolbuffers_python-36.2.0.1.20260123205629+2456e1dfc066-py3-none-any.whl", upload-time = "2026-09-19T01:44:54Z" },
-]
-
-[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -429,11 +384,10 @@ source = { virtual = "." }
 dependencies = [
     { name = "authlib" },
     { name = "cryptography" },
-    { name = "envoyproxy-envoy-grpc-python" },
     { name = "fastapi" },
+    { name = "googleapis-common-protos" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
-    { name = "grpcio-tools" },
     { name = "httpx" },
     { name = "itsdangerous" },
     { name = "joserfc" },
@@ -452,7 +406,11 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+codegen = [
+    { name = "grpcio-tools" },
+]
 dev = [
+    { name = "grpcio-tools" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -464,11 +422,10 @@ dev = [
 requires-dist = [
     { name = "authlib", specifier = ">=1.7.2,<2.0.0" },
     { name = "cryptography", specifier = ">=51.0.1,<51.1.0" },
-    { name = "envoyproxy-envoy-grpc-python", specifier = "==1.86.0.1.20261028205545+5c0f5fe1eee2" },
     { name = "fastapi", specifier = ">=0.115.0,<1.0.0" },
+    { name = "googleapis-common-protos", specifier = ">=1.76.0,<2.0.0" },
     { name = "grpcio", specifier = ">=1.76.0,<2.0.0" },
     { name = "grpcio-health-checking", specifier = ">=1.80.0,<2.0.0" },
-    { name = "grpcio-tools", specifier = ">=1.76.0,<2.0.0" },
     { name = "httpx", specifier = ">=0.29.0,<0.30.0" },
     { name = "itsdangerous", specifier = ">=2.2.0,<3.0.0" },
     { name = "joserfc", specifier = ">=1.7.4,<2.0.0" },
@@ -487,102 +444,14 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+codegen = [{ name = "grpcio-tools", specifier = ">=1.76.0,<2.0.0" }]
 dev = [
+    { name = "grpcio-tools", specifier = ">=1.76.0,<2.0.0" },
     { name = "pre-commit", specifier = ">=4.6.0,<5.0.0" },
     { name = "pytest", specifier = ">=9.2.0,<9.3.0" },
     { name = "pytest-cov", specifier = ">=6.0.0,<8.0.0" },
     { name = "respx", specifier = ">=0.23.1,<0.24.0" },
     { name = "ruff", specifier = ">=0.17.0,<0.18.0" },
-]
-
-[[package]]
-name = "envoyproxy-envoy-grpc-python"
-version = "1.86.0.1.20261028205545+5c0f5fe1eee2"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "cncf-xds-grpc-python" },
-    { name = "envoyproxy-envoy-protocolbuffers-python" },
-    { name = "envoyproxy-protoc-gen-validate-grpc-python" },
-    { name = "google-cel-spec-grpc-python" },
-    { name = "googleapis-googleapis-grpc-python" },
-    { name = "grpcio" },
-    { name = "opentelemetry-opentelemetry-grpc-python" },
-    { name = "prometheus-client-model-grpc-python" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-envoy-grpc-python/envoyproxy_envoy_grpc_python-1.86.0.1.20261028205545+5c0f5fe1eee2-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "envoyproxy-envoy-protocolbuffers-pyi"
-version = "36.2.0.1.20261028205545+5c0f5fe1eee2"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "cncf-xds-protocolbuffers-pyi" },
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-pyi" },
-    { name = "google-cel-spec-protocolbuffers-pyi" },
-    { name = "googleapis-googleapis-protocolbuffers-pyi" },
-    { name = "opentelemetry-opentelemetry-protocolbuffers-pyi" },
-    { name = "prometheus-client-model-protocolbuffers-pyi" },
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-envoy-protocolbuffers-pyi/envoyproxy_envoy_protocolbuffers_pyi-36.2.0.1.20261028205545+5c0f5fe1eee2-py3-none-any.whl", upload-time = "2026-10-28T20:55:45Z" },
-]
-
-[[package]]
-name = "envoyproxy-envoy-protocolbuffers-python"
-version = "36.2.0.1.20261028205545+5c0f5fe1eee2"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "cncf-xds-protocolbuffers-python" },
-    { name = "envoyproxy-envoy-protocolbuffers-pyi" },
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-python" },
-    { name = "google-cel-spec-protocolbuffers-python" },
-    { name = "googleapis-googleapis-protocolbuffers-python" },
-    { name = "opentelemetry-opentelemetry-protocolbuffers-python" },
-    { name = "prometheus-client-model-protocolbuffers-python" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-envoy-protocolbuffers-python/envoyproxy_envoy_protocolbuffers_python-36.2.0.1.20261028205545+5c0f5fe1eee2-py3-none-any.whl", upload-time = "2026-10-28T20:55:45Z" },
-]
-
-[[package]]
-name = "envoyproxy-protoc-gen-validate-grpc-python"
-version = "1.86.0.1.20240617172848+daf171c6cdb5"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-python" },
-    { name = "grpcio" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-protoc-gen-validate-grpc-python/envoyproxy_protoc_gen_validate_grpc_python-1.86.0.1.20240617172848+daf171c6cdb5-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "envoyproxy-protoc-gen-validate-protocolbuffers-pyi"
-version = "36.2.0.1.20240617172848+daf171c6cdb5"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-protoc-gen-validate-protocolbuffers-pyi/envoyproxy_protoc_gen_validate_protocolbuffers_pyi-36.2.0.1.20240617172848+daf171c6cdb5-py3-none-any.whl", upload-time = "2026-09-19T01:44:49Z" },
-]
-
-[[package]]
-name = "envoyproxy-protoc-gen-validate-protocolbuffers-python"
-version = "36.2.0.1.20240617172848+daf171c6cdb5"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "envoyproxy-protoc-gen-validate-protocolbuffers-pyi" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/envoyproxy-protoc-gen-validate-protocolbuffers-python/envoyproxy_protoc_gen_validate_protocolbuffers_python-36.2.0.1.20240617172848+daf171c6cdb5-py3-none-any.whl", upload-time = "2026-09-19T01:44:54Z" },
 ]
 
 [[package]]
@@ -613,42 +482,6 @@ wheels = [
 ]
 
 [[package]]
-name = "google-cel-spec-grpc-python"
-version = "1.86.0.1.20260511204338+9c50239169c0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "google-cel-spec-protocolbuffers-python" },
-    { name = "grpcio" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/google-cel-spec-grpc-python/google_cel_spec_grpc_python-1.86.0.1.20260511204338+9c50239169c0-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "google-cel-spec-protocolbuffers-pyi"
-version = "36.2.0.1.20260511204338+9c50239169c0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/google-cel-spec-protocolbuffers-pyi/google_cel_spec_protocolbuffers_pyi-36.2.0.1.20260511204338+9c50239169c0-py3-none-any.whl", upload-time = "2026-09-19T01:44:49Z" },
-]
-
-[[package]]
-name = "google-cel-spec-protocolbuffers-python"
-version = "36.2.0.1.20260511204338+9c50239169c0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "google-cel-spec-protocolbuffers-pyi" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/google-cel-spec-protocolbuffers-python/google_cel_spec_protocolbuffers_python-36.2.0.1.20260511204338+9c50239169c0-py3-none-any.whl", upload-time = "2026-09-19T01:44:54Z" },
-]
-
-[[package]]
 name = "googleapis-common-protos"
 version = "1.76.0"
 source = { registry = "https://pypi.org/simple" }
@@ -658,42 +491,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/62/b6/bc095b23a3e0d978e75c8c18cabe4c11f791837410670e4486f0d539bfba/googleapis_common_protos-1.76.0.tar.gz", hash = "sha256:71db0e44a1d4c2dd024ebad44ca67129cc1e2892e4861df466764749d5ef8642", size = 156250, upload-time = "2026-10-22T23:43:36.263Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/05/6d/78dc67a9e779e594b49bf62604034d3a6aa428a55afc729cafda4b7333e1/googleapis_common_protos-1.76.0-py3-none-any.whl", hash = "sha256:59e13344a9f3651aa201a03e2bee815a3bf43a4baf1f9ff8a9b62a840ce25fac", size = 307707, upload-time = "2026-10-22T23:43:10.445Z" },
-]
-
-[[package]]
-name = "googleapis-googleapis-grpc-python"
-version = "1.86.0.1.20261015202054+8ac61b9e5023"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "googleapis-googleapis-protocolbuffers-python" },
-    { name = "grpcio" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/googleapis-googleapis-grpc-python/googleapis_googleapis_grpc_python-1.86.0.1.20261015202054+8ac61b9e5023-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "googleapis-googleapis-protocolbuffers-pyi"
-version = "36.2.0.1.20261015202054+8ac61b9e5023"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/googleapis-googleapis-protocolbuffers-pyi/googleapis_googleapis_protocolbuffers_pyi-36.2.0.1.20261015202054+8ac61b9e5023-py3-none-any.whl", upload-time = "2026-10-15T20:20:54Z" },
-]
-
-[[package]]
-name = "googleapis-googleapis-protocolbuffers-python"
-version = "36.2.0.1.20261015202054+8ac61b9e5023"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "googleapis-googleapis-protocolbuffers-pyi" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/googleapis-googleapis-protocolbuffers-python/googleapis_googleapis_protocolbuffers_python-36.2.0.1.20261015202054+8ac61b9e5023-py3-none-any.whl", upload-time = "2026-10-15T20:20:54Z" },
 ]
 
 [[package]]
@@ -1097,42 +894,6 @@ wheels = [
 ]
 
 [[package]]
-name = "opentelemetry-opentelemetry-grpc-python"
-version = "1.86.0.1.20261002203906+f3a7b1f1162b"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "grpcio" },
-    { name = "opentelemetry-opentelemetry-protocolbuffers-python" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/opentelemetry-opentelemetry-grpc-python/opentelemetry_opentelemetry_grpc_python-1.86.0.1.20261002203906+f3a7b1f1162b-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "opentelemetry-opentelemetry-protocolbuffers-pyi"
-version = "36.2.0.1.20261002203906+f3a7b1f1162b"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/opentelemetry-opentelemetry-protocolbuffers-pyi/opentelemetry_opentelemetry_protocolbuffers_pyi-36.2.0.1.20261002203906+f3a7b1f1162b-py3-none-any.whl", upload-time = "2026-10-02T20:39:06Z" },
-]
-
-[[package]]
-name = "opentelemetry-opentelemetry-protocolbuffers-python"
-version = "36.2.0.1.20261002203906+f3a7b1f1162b"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "opentelemetry-opentelemetry-protocolbuffers-pyi" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/opentelemetry-opentelemetry-protocolbuffers-python/opentelemetry_opentelemetry_protocolbuffers_python-36.2.0.1.20261002203906+f3a7b1f1162b-py3-none-any.whl", upload-time = "2026-10-02T20:39:06Z" },
-]
-
-[[package]]
 name = "opentelemetry-proto"
 version = "1.44.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1221,42 +982,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3a/c3/6965c2690ddce885ec75121572d065a5b94c5a5d8d3e657927ecda9fd715/pre_commit-4.7.0.tar.gz", hash = "sha256:1f3deee12b914c8fa184bd2b5953391c2e4f36763e403d4a23dc9983fa7c6e86", size = 198120, upload-time = "2026-10-12T20:45:40.32Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/eb/83/ce0a196e4f7b20b11ce3aa1fc72fb973f64b7628d51c1b8aebad37fb7f81/pre_commit-4.7.0-py2.py3-none-any.whl", hash = "sha256:2e229038ad3656081b70c27913157e4b636ef306f643f024a8a8e3f0f7b2f877", size = 226261, upload-time = "2026-10-12T20:45:38.858Z" },
-]
-
-[[package]]
-name = "prometheus-client-model-grpc-python"
-version = "1.86.0.1.20260901201754+86bbdf60caf0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "grpcio" },
-    { name = "prometheus-client-model-protocolbuffers-python" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/prometheus-client-model-grpc-python/prometheus_client_model_grpc_python-1.86.0.1.20260901201754+86bbdf60caf0-py3-none-any.whl", upload-time = "2026-12-01T01:17:53Z" },
-]
-
-[[package]]
-name = "prometheus-client-model-protocolbuffers-pyi"
-version = "36.2.0.1.20260901201754+86bbdf60caf0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "protobuf" },
-    { name = "types-protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/prometheus-client-model-protocolbuffers-pyi/prometheus_client_model_protocolbuffers_pyi-36.2.0.1.20260901201754+86bbdf60caf0-py3-none-any.whl", upload-time = "2026-09-19T01:44:49Z" },
-]
-
-[[package]]
-name = "prometheus-client-model-protocolbuffers-python"
-version = "36.2.0.1.20260901201754+86bbdf60caf0"
-source = { registry = "https://buf.build/gen/python" }
-dependencies = [
-    { name = "prometheus-client-model-protocolbuffers-pyi" },
-    { name = "protobuf" },
-]
-wheels = [
-    { url = "https://buf.build/gen/python/prometheus-client-model-protocolbuffers-python/prometheus_client_model_protocolbuffers_python-36.2.0.1.20260901201754+86bbdf60caf0-py3-none-any.whl", upload-time = "2026-09-19T01:44:54Z" },
 ]
 
 [[package]]
@@ -1625,15 +1350,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
-]
-
-[[package]]
-name = "types-protobuf"
-version = "7.35.1.20260906"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e1/6c/e3e5b3e10bc328126a39637c138f9ebfd734bf14342b9f3540039b4ab995/types_protobuf-7.35.1.20260906.tar.gz", hash = "sha256:efd1a3862d4c967dad5512ef8d56b1530ac84f182c41735b94004756518c4998", size = 69895, upload-time = "2026-09-06T06:35:28.308Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/4e/f63e826c68f77ef875506d72f225918800346545ee99847bc28f3394f18d/types_protobuf-7.35.1.20260906-py3-none-any.whl", hash = "sha256:5155e48569e0dabff303fdf578db96cd31ea9a4a63b18018a4ceac6b0ae17462", size = 86419, upload-time = "2026-09-06T06:35:27.247Z" },
 ]
 
 [[package]]

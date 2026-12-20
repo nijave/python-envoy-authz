@@ -39,4 +39,14 @@ docs/
 Dockerfile
 k8s.yaml
 renovate.json
+vendir.yml
+vendir.lock.yml
 scripts/
+# The protos build stage runs the generator.
+!scripts/gen_protos.py
+
+# Locally generated proto modules; the image generates its own.
+envoy/
+udpa/
+validate/
+xds/
