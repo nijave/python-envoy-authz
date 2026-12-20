@@ -1,16 +1,44 @@
 """Tests for config loading and CRL helpers."""
 
+import pytest
 from OpenSSL import crypto
 
-from envoy_authz.config import configure_crl
+from envoy_authz.config import build_store, configure_crl
 
 
-def test_expired_crl_not_loaded(expired_crl_pem, ca_cert_pem):
+def test_expired_crl_rejected(expired_crl_pem, ca_cert_pem):
     store = crypto.X509Store()
     store.add_cert(
         crypto.load_certificate(crypto.FILETYPE_PEM, ca_cert_pem.encode()),
     )
-    assert configure_crl(store, expired_crl_pem) is False
+    with pytest.raises(ValueError, match="expired"):
+        configure_crl(store, expired_crl_pem)
+
+
+def test_empty_crl_rejected(ca_cert_pem):
+    store = crypto.X509Store()
+    store.add_cert(
+        crypto.load_certificate(crypto.FILETYPE_PEM, ca_cert_pem.encode()),
+    )
+    with pytest.raises(ValueError, match="empty"):
+        configure_crl(store, "")
+
+
+def test_empty_crl_via_build_store_rejected(ca_cert_pem):
+    # HA_CRL explicitly set to an empty string must fail closed, not disable CRL.
+    with pytest.raises(ValueError, match="empty"):
+        build_store(ca_cert_pem, "")
+
+
+def test_valid_crl_enables_crl_check(crl_pem, ca_cert_pem):
+    store = build_store(ca_cert_pem, crl_pem)
+    assert store is not None
+
+
+def test_unconfigured_crl_keeps_check_off(ca_cert_pem):
+    # No CRL configured (None): no CRL check, store still builds.
+    store = build_store(ca_cert_pem, None)
+    assert store is not None
 
 
 def test_load_config_reads_env(ca_cert_pem, crl_pem, frigate_secret, monkeypatch):

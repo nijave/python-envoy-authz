@@ -98,22 +98,34 @@ class Config:
         return self.settings.frigate_x_proxy_secret.get_secret_value()
 
 
-def configure_crl(store: crypto.X509Store, crl_pem: str) -> bool:
-    crl = x509.load_pem_x509_crl(crl_pem.encode())
+def configure_crl(store: crypto.X509Store, crl_pem: str) -> None:
+    """Add a CRL to *store* and enable CRL checking, failing closed.
+
+    Raises ValueError when the configured CRL is empty, unparseable, or
+    expired so startup fails loudly instead of silently accepting revoked
+    certificates.
+    """
+    if not crl_pem.strip():
+        raise ValueError("HA_CRL is configured but empty; refusing to start")
+    try:
+        crl = x509.load_pem_x509_crl(crl_pem.encode())
+    except ValueError as exc:
+        raise ValueError("HA_CRL is configured but not a valid PEM CRL") from exc
     if crl.next_update_utc <= datetime.datetime.now(datetime.UTC):
-        logger.warning("CRL is expired (next_update=%s), skipping", crl.next_update_utc)
-        return False
+        raise ValueError(
+            f"HA_CRL is expired (next_update={crl.next_update_utc.isoformat()}); "
+            "refusing to start with an expired CRL"
+        )
     store.add_crl(crl)
     store.set_flags(crypto.X509StoreFlags.CRL_CHECK)
     logger.info("CRL loaded (next_update=%s)", crl.next_update_utc)
-    return True
 
 
 def build_store(ca_cert_pem: str, crl_pem: str | None = None) -> crypto.X509Store:
     ca_cert = crypto.load_certificate(crypto.FILETYPE_PEM, ca_cert_pem.encode())
     store = crypto.X509Store()
     store.add_cert(ca_cert)
-    if crl_pem:
+    if crl_pem is not None:
         configure_crl(store, crl_pem)
     return store
 
