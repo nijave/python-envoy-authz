@@ -4,6 +4,7 @@ Loaded or generated on first use; persisted to disk so the JWKS / kid are
 stable across restarts (Vikunja caches the discovered JWKS).
 """
 
+import errno
 import os
 
 from cryptography.hazmat.primitives import serialization
@@ -62,7 +63,24 @@ def load_or_create_key(path: str) -> RSAKey:
 
 
 def _restrict(path: str) -> None:
-    """Tighten an existing key file to 0600 if it is group/world readable."""
+    """Tighten an existing key file to 0600 if it is group/world readable.
+
+    On Kubernetes the key may be mounted read-only from a Secret with mode
+    0440 (group-readable, no world bits, no group-write) plus fsGroup, which
+    is acceptable: tightening is attempted but a chmod failure (EROFS/EPERM/
+    EACCES) on such a mode is tolerated. A key that is world-readable or
+    group-writable must be tightened; if that chmod fails, the error
+    propagates so startup fails loudly instead of running with a loose key.
+    """
     mode = os.stat(path).st_mode & 0o777
-    if mode & 0o077:
-        os.chmod(path, 0o600)
+    if not (mode & 0o007 or mode & 0o020):
+        # No world bits and no group-write (e.g. 0440 or 0640): acceptable.
+        # Best-effort tighten to 0600, tolerating a read-only mount.
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            if exc.errno not in (errno.EROFS, errno.EPERM, errno.EACCES):
+                raise
+        return
+    # World-readable or group-writable: tightening is mandatory.
+    os.chmod(path, 0o600)

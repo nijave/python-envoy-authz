@@ -1,5 +1,7 @@
+import errno
 import os
 
+import pytest
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
@@ -24,6 +26,41 @@ def test_existing_loose_key_is_tightened_on_load(tmp_path):
     os.chmod(path, 0o644)
     load_or_create_key(str(path))
     assert os.stat(path).st_mode & 0o077 == 0
+
+
+def test_read_only_group_readable_key_loads_when_chmod_fails(tmp_path, monkeypatch):
+    """A 0440 key on a read-only Secret mount (chmod raises EROFS) is
+    acceptable: no world bits and no group-write, so loading succeeds."""
+    from envoy_authz.op import keys as keys_mod
+
+    path = tmp_path / "private.pem"
+    keys_mod.load_or_create_key(str(path))
+    os.chmod(path, 0o440)
+
+    def read_only_chmod(p, mode):
+        raise OSError(errno.EROFS, "Read-only file system", p)
+
+    monkeypatch.setattr(os, "chmod", read_only_chmod)
+    keys_mod.load_or_create_key(str(path))
+    assert os.stat(path).st_mode & 0o777 == 0o440
+
+
+@pytest.mark.parametrize("loose_mode", [0o644, 0o620])
+def test_loose_key_that_cannot_be_tightened_fails(tmp_path, monkeypatch, loose_mode):
+    """A world-readable or group-writable key on a read-only mount cannot be
+    repaired, so startup must fail loudly instead of running with a loose key."""
+    from envoy_authz.op import keys as keys_mod
+
+    path = tmp_path / "private.pem"
+    keys_mod.load_or_create_key(str(path))
+    os.chmod(path, loose_mode)
+
+    def read_only_chmod(p, mode):
+        raise OSError(errno.EROFS, "Read-only file system", p)
+
+    monkeypatch.setattr(os, "chmod", read_only_chmod)
+    with pytest.raises(OSError):
+        keys_mod.load_or_create_key(str(path))
 
 
 def test_key_is_stable_across_loads(tmp_path):
