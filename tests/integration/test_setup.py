@@ -4,7 +4,7 @@ import pytest
 from cryptography import x509
 from OpenSSL import crypto
 
-from envoy_authz.config import build_store, configure_crl
+from envoy_authz.config import build_store, configure_crl, verify_client_cert
 
 
 def test_expired_crl_rejected(expired_crl_pem, ca_cert_pem):
@@ -43,15 +43,18 @@ def test_crl_without_next_update_rejected(crl_pem, ca_cert_pem, monkeypatch):
         build_store(ca_cert_pem, crl_pem)
 
 
-def test_valid_crl_enables_crl_check(crl_pem, ca_cert_pem):
+def test_valid_crl_rejects_revoked_and_accepts_unrevoked_certs(
+    crl_pem, ca_cert_pem, revoked_client_cert_pem, trusted_client_cert_pem
+):
     store = build_store(ca_cert_pem, crl_pem)
-    assert store is not None
+    assert verify_client_cert(revoked_client_cert_pem, store) is None
+    assert verify_client_cert(trusted_client_cert_pem, store) is not None
 
 
-def test_unconfigured_crl_keeps_check_off(ca_cert_pem):
-    # No CRL configured (None): no CRL check, store still builds.
+def test_unconfigured_crl_keeps_check_off(ca_cert_pem, revoked_client_cert_pem):
+    # No CRL configured (None): a certificate the CRL would revoke still verifies.
     store = build_store(ca_cert_pem, None)
-    assert store is not None
+    assert verify_client_cert(revoked_client_cert_pem, store) is not None
 
 
 def test_load_config_reads_env(ca_cert_pem, crl_pem, frigate_secret, monkeypatch):
