@@ -87,3 +87,131 @@ def test_lock_without_buf_packages_is_reported_rather_than_passing():
     assert find_offenders(lock) == [
         "no buf.build packages found; has the lock format changed?"
     ]
+
+
+_GOOD_HASH = "sha256:" + "a" * 64
+_BAD_WHEEL_URL = (
+    "https://buf.build/gen/python/cncf-xds-grpc-python/"
+    "cncf_xds_grpc_python-1.86.0.1.20260123205629%2B2456e1dfc066-py3-none-any.whl"
+)
+_BAD_WHEEL_NAME = _BAD_WHEEL_URL.rsplit("/", 1)[1].replace("%2B", "+")
+
+
+def test_buf_wheel_without_a_hash_is_reported():
+    lock = {
+        "package": [
+            {
+                "name": "cncf-xds-grpc-python",
+                "version": "1.86.0",
+                "source": _BUF,
+                "wheels": [
+                    {"url": _BAD_WHEEL_URL, "upload-time": "2026-12-01T01:17:53Z"}
+                ],
+            }
+        ]
+    }
+    assert find_offenders(lock) == [
+        f"cncf-xds-grpc-python 1.86.0: {_BAD_WHEEL_NAME} has no sha256 hash"
+    ]
+
+
+def test_buf_wheels_with_valid_sha256_hashes_are_not_reported():
+    lock = {
+        "package": [
+            {
+                "name": "cncf-xds-grpc-python",
+                "version": "1.86.0",
+                "source": _BUF,
+                "wheels": [{"url": _BAD_WHEEL_URL, "hash": _GOOD_HASH}],
+                "sdist": {
+                    "url": "https://buf.build/gen/python/cncf-xds-grpc-python/cncf_xds_grpc_python-1.86.0.tar.gz",
+                    "hash": "sha256:" + "b" * 64,
+                },
+            }
+        ]
+    }
+    assert find_offenders(lock) == []
+
+
+def test_buf_wheel_with_a_non_sha256_hash_is_reported():
+    lock = {
+        "package": [
+            {
+                "name": "cncf-xds-grpc-python",
+                "version": "1.86.0",
+                "source": _BUF,
+                "wheels": [{"url": _BAD_WHEEL_URL, "hash": "md5:" + "0" * 32}],
+            }
+        ]
+    }
+    assert find_offenders(lock) == [
+        f"cncf-xds-grpc-python 1.86.0: {_BAD_WHEEL_NAME} has no sha256 hash"
+    ]
+
+
+def test_pypi_wheel_without_a_hash_is_not_reported():
+    # Hashes are only required on buf-index packages; PyPI publishes them.
+    lock = {
+        "package": [
+            {
+                "name": "cncf-xds-grpc-python",
+                "version": "1.86.0",
+                "source": _BUF,
+                "wheels": [{"url": _BAD_WHEEL_URL, "hash": _GOOD_HASH}],
+            },
+            {
+                "name": "grpcio",
+                "version": "1",
+                "source": _PYPI,
+                "wheels": [
+                    {"url": "https://files.pythonhosted.org/grpcio-1-py3-none-any.whl"}
+                ],
+            },
+        ]
+    }
+    assert find_offenders(lock) == []
+
+
+def test_buf_sdist_without_a_hash_is_reported():
+    sdist_url = (
+        "https://buf.build/gen/python/cncf-xds-grpc-python/"
+        "cncf_xds_grpc_python-1.86.0.tar.gz"
+    )
+    lock = {
+        "package": [
+            {
+                "name": "cncf-xds-grpc-python",
+                "version": "1.86.0",
+                "source": _BUF,
+                "sdist": {"url": sdist_url},
+                "wheels": [],
+            }
+        ]
+    }
+    assert find_offenders(lock) == [
+        (
+            "cncf-xds-grpc-python 1.86.0: cncf_xds_grpc_python-1.86.0.tar.gz"
+            " has no sha256 hash"
+        )
+    ]
+
+
+def test_main_prints_the_pin_command_when_hashes_are_missing(tmp_path, capsys):
+    lock_path = tmp_path / "uv.lock"
+    lock_path.write_text(
+        "[[package]]\n"
+        'name = "cncf-xds-grpc-python"\n'
+        'version = "1.86.0"\n'
+        f'source = {{ registry = "{BUF_INDEX}" }}\n'
+        "wheels = [\n"
+        f'    {{ url = "{_BAD_WHEEL_URL}" }},\n'
+        "]\n"
+    )
+    import scripts.check_lock_sources as checker
+
+    assert checker.main(str(lock_path)) == 1
+    err = capsys.readouterr().err
+    assert (
+        "python3 -I scripts/pin_buf_hashes.py uv.lock"
+        " --known <(git show origin/main:uv.lock)" in err
+    )

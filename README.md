@@ -44,6 +44,22 @@ The live Vikunja integration test is skipped unless `RUN_INTEGRATION=1`; bring
 up the stack with `docker compose -f docker-compose.vikunja.yml up -d --build`
 (see docs/federation.md).
 
+## Update the lock
+
+buf.build publishes no wheel hashes, so `uv.lock` carries hand-pinned sha256
+hashes for the buf packages. A re-resolve (`uv lock --upgrade`, a Renovate
+lock update) drops them, and the CI `lock-sources` step then fails. Restore
+them, reusing the hashes already on `main`:
+
+```bash
+uv lock
+python3 -I scripts/pin_buf_hashes.py uv.lock --known <(git show origin/main:uv.lock)
+python3 -I scripts/check_lock_sources.py uv.lock
+```
+
+Only a new buf wheel is downloaded and hashed; check its version before you
+commit the lock.
+
 ## Configuration
 
 All configuration is environment-driven (`pydantic-settings`); secrets are
