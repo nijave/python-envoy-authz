@@ -10,6 +10,14 @@ when:
   - event: manual
 
 steps:
+  # Runs before any step installs dependencies: a buf.build package locked
+  # from PyPI must fail CI before its code can execute.
+  lock-sources:
+    # renovate: datasource=docker depName=python
+    image: python:3.15-slim
+    commands:
+      - python3 -I scripts/check_lock_sources.py poetry.lock
+
   lint:
     # renovate: datasource=docker depName=python
     image: python:3.15-slim
