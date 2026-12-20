@@ -333,6 +333,27 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
     assert called["n"] == 0
 
 
+def test_is_rfc1918_ipv4_fail_closed(grpc_servicer, check_request):
+    """The helper grants the bypass only for parseable RFC1918 IPv4 sources;
+    empty, malformed and IPv6 input must all be rejected (fail closed)."""
+    from envoy_authz import grpc_service
+    from envoy_authz.grpc_service import _is_rfc1918_ipv4
+
+    assert _is_rfc1918_ipv4("10.1.2.3")
+    assert _is_rfc1918_ipv4("172.16.0.1")
+    assert _is_rfc1918_ipv4("192.168.0.1")
+    assert not _is_rfc1918_ipv4("")  # unset protobuf field
+    assert not _is_rfc1918_ipv4("203.0.113.7")
+    assert not _is_rfc1918_ipv4("172.32.0.1")
+    assert not _is_rfc1918_ipv4("::1")
+    assert not _is_rfc1918_ipv4("not-an-address")
+
+    # End-to-end: an unset source address must not satisfy the bypass.
+    req = check_request(host=grpc_service.FRIGATE_HOST, path="/api/metrics")
+    resp = grpc_servicer.servicer.Check(req, None)
+    assert resp.status.code == code_pb2.PERMISSION_DENIED
+
+
 def test_unlisted_host_is_allowed_without_injection(
     grpc_servicer, email_client_cert_pem
 ):

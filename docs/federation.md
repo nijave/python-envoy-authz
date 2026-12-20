@@ -29,7 +29,11 @@ Envoy terminates the client mTLS certificate and forwards the verified cert PEM
 1. The service verifies the cert against the configured HA CA (+ CRL) and
    demands the `clientAuth` EKU.
 2. On the **Frigate path** (`host == FRIGATE_HOST`) the existing behavior holds:
-   inject `X-Proxy-Secret`. Federation does **not** run there.
+   inject `X-Proxy-Secret`. Federation does **not** run there. The anonymous
+   (no client cert) exemption for `/api/metrics` only applies to requests whose
+   downstream source address is an RFC1918 IPv4 address (10.0.0.0/8,
+   172.16.0.0/12, 192.168.0.0/16); public, IPv6 or missing source addresses
+   fail closed, while a valid client certificate is accepted from any source.
 3. If a provider **claims** the request host (its `hosts` allowlist, see
    `providers.yaml`), the service derives a stable subject from the cert, then:
    - Vikunja's **own OIDC paths** (the frontend callback route and the backend

@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import logging
 import urllib.parse
@@ -30,6 +31,28 @@ from .federator.vikunja import DownstreamError, VikunjaClient, callback_path
 logger = logging.getLogger(__name__)
 
 FRIGATE_HOST = "frigate.apps.somemissing.info"
+
+# RFC1918 private IPv4 ranges. The unauthenticated Frigate /api/metrics bypass
+# is only granted to downstream sources inside these networks; anything else
+# (public, IPv6, missing/unparseable) must go through the normal cert path.
+_RFC1918_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+)
+
+
+def _is_rfc1918_ipv4(address: str) -> bool:
+    """True only for a parseable IPv4 address inside 10/8, 172.16/12 or
+    192.168/16. Fails closed: empty, malformed or IPv6 input returns False."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if not isinstance(parsed, ipaddress.IPv4Address):
+        return False
+    return any(parsed in network for network in _RFC1918_NETWORKS)
+
 
 # Headers never emitted to logs (they may carry a bearer / refresh cookie).
 _SENSITIVE_HEADERS = frozenset(("authorization", "proxy-authorization", "cookie"))
@@ -184,10 +207,16 @@ class AuthorizationService(external_auth_pb2_grpc.AuthorizationServicer):
             )
 
         # Figure out if a request should be allowed (can be arbitrary criteria)
+        # The no-cert Frigate metrics bypass is restricted to RFC1918 IPv4
+        # downstream sources: the Frigate vhost is internet-facing, so an
+        # unrestricted bypass would let anonymous internet clients read metrics.
+        # Fail closed on a missing/unparseable source address.
+        source_address = request.attributes.source.address.socket_address.address
         frigate_metrics_bypass = (
             # Requests to the frigate metrics endpoint don't need auth
             request.attributes.request.http.host == FRIGATE_HOST
             and path == "/api/metrics"
+            and _is_rfc1918_ipv4(source_address)
         )
         allowed = frigate_metrics_bypass or (
             # Requests should contain a valid client certificate from the
