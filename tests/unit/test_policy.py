@@ -457,3 +457,50 @@ def test_mixed_forbid_requires_match_and_source_ip(tmp_path):
         decide(engine, "app.example.test", facts("alice"), "/", "10.0.0.1")
         == "passthrough"
     )
+
+
+@pytest.mark.parametrize("scoped", ["fe80::1%eth0", "fe80::1%25"])
+def test_scoped_ipv6_omits_source_ip_without_poisoning_other_rules(
+    tmp_path, scoped, caplog
+):
+    """Zone-scoped IPv6 addresses are accepted by ipaddress.ip_address() but
+    rejected by Cedar's ipaddr parser. Omitting source_ip keeps unscoped IPv6
+    working, allows non-source_ip rules without Cedar diagnostic errors, and
+    fails closed on rules that require source_ip."""
+    engine = build(
+        tmp_path,
+        {
+            "app.example.test": {
+                "rules": [
+                    {"id": "auth", "effect": "permit", "match": {"uid": ["alice"]}},
+                ]
+            },
+            "ip-only.example.test": {
+                "rules": [
+                    {
+                        "id": "link-local",
+                        "effect": "permit",
+                        "public": True,
+                        "path": "/x",
+                        "source_ip": ["fe80::/10"],
+                    }
+                ]
+            },
+        },
+    )
+    caplog.set_level("ERROR", logger="envoy_authz.policy")
+    # Unscoped IPv6 succeeds on both non-source_ip and matching source_ip rules.
+    assert (
+        decide(engine, "app.example.test", facts("alice"), "/", "fe80::1")
+        == "passthrough"
+    )
+    assert (
+        decide(engine, "ip-only.example.test", None, "/x", "fe80::1") == "passthrough"
+    )
+    # Scoped IPv6 still permits non-source_ip rules with no Cedar error,
+    # while failing closed on rules requiring source_ip.
+    assert (
+        decide(engine, "app.example.test", facts("alice"), "/", scoped) == "passthrough"
+    )
+    assert decide(engine, "ip-only.example.test", None, "/x", scoped) is None
+    assert "Cedar evaluation" not in caplog.text

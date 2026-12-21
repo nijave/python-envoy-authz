@@ -120,16 +120,18 @@ class Engine:
                 g for g, members in self._groups.items() if uid in members
             ]
         context.update(verified=facts is not None, path=path)
-        # A missing or unparseable downstream address omits `source_ip` from
-        # the context, so every rule requiring it fails closed without a
-        # diagnostic error.
+        # A missing, unparseable, or zone-scoped IPv6 downstream address omits
+        # `source_ip` from the context (Cedar's ipaddr rejects `%zone` IDs), so
+        # only rules requiring `source_ip` fail closed without poisoning other
+        # rules with a Cedar evaluation error.
         if isinstance(source_address, str) and source_address:
             try:
                 parsed = ipaddress.ip_address(source_address)
             except ValueError:
                 pass
             else:
-                context["source_ip"] = {"__extn": {"fn": "ip", "arg": str(parsed)}}
+                if getattr(parsed, "scope_id", None) is None:
+                    context["source_ip"] = {"__extn": {"fn": "ip", "arg": str(parsed)}}
         request = {
             "principal": {"type": "User", "id": uid},
             "action": {"type": "Action", "id": "access"},

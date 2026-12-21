@@ -55,9 +55,11 @@ class Rule(Strict):
         if self.source_ip is not None:
             for entry in self.source_ip:
                 try:
-                    ipaddress.ip_network(entry, strict=True)
+                    network = ipaddress.ip_network(entry, strict=True)
                 except ValueError as exc:
                     raise ValueError("invalid source_ip entry") from exc
+                if getattr(network.network_address, "scope_id", None) is not None:
+                    raise ValueError("invalid source_ip entry")
         if "device" in self.match and not {"uid", "group"}.intersection(self.match):
             raise ValueError("device requires owner")
         for key, items in self.match.items():

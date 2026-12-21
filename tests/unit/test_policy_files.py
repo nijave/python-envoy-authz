@@ -439,6 +439,8 @@ def test_public_federation_rejected(tmp_path):
         "- id: r\n  effect: permit\n  match: {device: ['Tablet'], uid: [alice]}",
         "- id: r\n  effect: permit\n  match: {group: ['Bad Name']}",
         "- id: r\n  effect: permit\n  match: {common_name: ['bad/name']}",
+        "- id: r\n  effect: forbid\n  source_ip: ['fe80::1%eth0']",
+        "- id: r\n  effect: forbid\n  source_ip: ['fe80::%eth0/10']",
     ],
 )
 def test_rule_validation(tmp_path, rules):
