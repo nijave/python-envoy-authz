@@ -6,7 +6,7 @@
 
 **Architecture:** Load a directory of strict YAML documents as one immutable Cedar policy set before gRPC starts serving. Look up the request hostname in the top-level `hosts` mapping, parse the optional downstream source IP, extract certificate facts, then run one Cedar decision. Only an allow reaches the configured built-in plugin hook, which can still refuse a request if federation fails. Roll out in three stages so Renovate and Mergify automatic digest promotion in `vmubtkube-a` stays on throughout: opt-in engine (`POLICY_DIR` unset by default) → GitOps activation with reviewed grants → post-migration cleanup removing the legacy gate.
 
-**Tech Stack:** Python 3.12+ (image and CI 3.15), `uv` (`uv.lock` + `scripts/check_lock_sources.py`), Pydantic 2, PyYAML, cryptography, `cedarpy==4.12.2`, pytest, Contour HTTPProxy, projected Kubernetes ConfigMaps, Argo CD, Renovate + Mergify.
+**Tech Stack:** Python 3.12+ (image and CI 3.15), `uv` (`uv.lock`; `scripts/gen_protos.py` compiles the vendored Envoy protos), Pydantic 2, PyYAML, cryptography, `cedarpy==4.12.2`, pytest, Contour HTTPProxy, projected Kubernetes ConfigMaps, Argo CD, Renovate + Mergify.
 
 ---
 
@@ -23,7 +23,7 @@ This plan uses synthetic test identities in examples. Those examples grant no ho
    - **Stage 1 (Tasks 1–5):** `Settings.policy_dir` defaults to `None`. When unset, the service logs that policy enforcement stays off and runs the existing certificate + RFC1918 Frigate metrics + Vikunja gate, so Renovate + Mergify auto-merging the new image digest into `vmubtkube-a` causes zero behavioral change. Once `POLICY_DIR` has any value (including empty/whitespace), Cedar mode runs strictly with no fallback and invalid/empty directories fail startup.
    - **Stage 2 (Tasks 6–7):** Once the Stage 1 image runs in production, merge `python-envoy-authz-policies.yaml` (with reviewed real grants, never closed `rules: []`) and wire `POLICY_DIR` + the projected volume in `vmubtkube-a/python-envoy-authz.yaml`.
    - **Stage 3 (Task 8):** After production verification and the rollback window, remove the legacy non-policy gate and make `POLICY_DIR` mandatory (defaulting to `/etc/envoy-authz/policy.d`).
-7. Preserve every 2026-12-20 security hardening change across both modes and all plugins: fail-closed CRL (`configure_crl`, PR #81), RFC1918 restriction on Frigate `/api/metrics` (PR #82), header overwrite `append_action=OVERWRITE_IF_EXISTS_OR_ADD` with `append` unset (PR #80), `_sanitize_path` query stripping + 256-char length truncation for logs and spans (PR #84), `Cache-Control: no-store` on `/oauth/authorize` redirects and token/error JSON responses (PR #89), `uv` + `scripts/check_lock_sources.py` (PRs #90, #93), and the hardened non-root `--no-build` `Dockerfile` + `.dockerignore` (PRs #85, #86, #92, #93).
+7. Preserve every 2026-12-20 security hardening change across both modes and all plugins: fail-closed CRL (`configure_crl`, PR #81), RFC1918 restriction on Frigate `/api/metrics` (PR #82), header overwrite `append_action=OVERWRITE_IF_EXISTS_OR_ADD` with `append` unset (PR #80), `_sanitize_path` query stripping + 256-char length truncation for logs and spans (PR #84), `Cache-Control: no-store` on `/oauth/authorize` redirects and token/error JSON responses (PR #89), `uv` with vendored Envoy protos compiled by `scripts/gen_protos.py` (PRs #90, #93, #103), and the hardened non-root `--no-build` `Dockerfile` + `.dockerignore` (PRs #85, #86, #92, #93).
 8. Require a complete startup snapshot when Cedar runs. Use versioned immutable ConfigMaps and a Deployment rollout. No watcher, Kubernetes API client, request-time filesystem I/O or dependence on Reloader discovering projected volumes. All policy writers control access and must have the same review permissions as the authz deployment.
 
 ### What replaces the existing branches
@@ -324,7 +324,7 @@ class Document(Strict):
 
 **Files:** Edit `pyproject.toml`, `uv.lock`. Create `envoy_authz/policy.py` and `tests/unit/test_policy.py`.
 
-- [ ] **Step 1: Add the dependency with `uv` and verify lock sources and runtime wheels.** Run `uv add 'cedarpy==4.12.2'`, `python3 -I scripts/check_lock_sources.py uv.lock`, and `uv run python -c 'from cedarpy import PolicySet, is_authorized, validate_policies'`. Inspect `uv.lock` for unrelated changes. Verify `cedarpy==4.12.2` provides a prebuilt wheel for the deployed Python 3.15 image architecture (`cp315-manylinux_2_17_x86_64` exists; no `cp315` `aarch64` wheel ships yet, so `--no-build` in the hardened `Dockerfile` requires `linux/amd64`).
+- [ ] **Step 1: Add the dependency with `uv` and verify lock sources and runtime wheels.** Run `uv add 'cedarpy==4.12.2'`, `uv run --no-sync python -I scripts/gen_protos.py`, and `uv run python -c 'from cedarpy import PolicySet, is_authorized, validate_policies'`. Inspect `uv.lock` for unrelated changes. Verify `cedarpy==4.12.2` provides a prebuilt wheel for the deployed Python 3.15 image architecture (`cp315-manylinux_2_17_x86_64` exists; no `cp315` `aarch64` wheel ships yet, so `--no-build` in the hardened `Dockerfile` requires `linux/amd64`).
 - [ ] **Step 2: Specify the behavior.** Use [tests/fixtures/policy.d/](../../../tests/fixtures/policy.d/) and synthetic certificate facts in `tests/unit/test_policy.py`. Verify:
   - UID, device, group, organization, and fingerprint matches, plus both rule orders for a matching forbid.
   - Exact raw metrics path with RFC1918 IPv4 (`10.0.0.1`, `172.16.5.5`, `192.168.1.20`) allows, while public IPv4 (`203.0.113.7`), out-of-range (`172.32.0.1`), IPv6 (`::1`, `fd00::1234`), IPv4-mapped IPv6 (`::ffff:10.0.0.1`), malformed (`not-an-address`), and missing (`None` / `""`) source addresses deny.
@@ -469,7 +469,7 @@ In `AuthorizationService.__init__`:
 
 ```bash
 uv run ruff check .
-python3 -I scripts/check_lock_sources.py uv.lock
+uv run --no-sync python -I scripts/gen_protos.py
 uv run pytest
 docker compose -f docker-compose.vikunja.yml config --quiet
 docker build -t python-envoy-authz:policy-check .
@@ -483,7 +483,7 @@ Expect all green, with the live Vikunja test skipped unless `RUN_INTEGRATION=1`.
 
 ### Task 6: Check existing Contour hosts and prepare the reviewed projected policy in `vmubtkube-a`
 
-**Files:** Create `scripts/check_policy_mount.py` and `tests/unit/test_policy_mount.py` in `python-envoy-authz`. In `$INFRA`, update `python-envoy-authz.yaml` and create `python-envoy-authz-policies.yaml`. Leave the seven HTTPProxies unchanged. Do not place bare policy YAML in Argo source directories; use YAML strings inside immutable ConfigMaps in `projectcontour`.
+**Files:** Create `scripts/check_policy_mount.py` and `tests/unit/test_policy_mount.py` in `python-envoy-authz`. In `$INFRA`, update `python-envoy-authz.yaml` and create `python-envoy-authz-policies.yaml`. Leave the eight HTTPProxies unchanged. Do not place bare policy YAML in Argo source directories; use YAML strings inside immutable ConfigMaps in `projectcontour`.
 
 | HTTPProxy source | host | plugin |
 |---|---|---|
@@ -494,6 +494,7 @@ Expect all green, with the live Vikunja test skipped unless `RUN_INTEGRATION=1`.
 | `papra/proxy.yaml` | `papra.apps.somemissing.info` | `passthrough` |
 | `snappymail.yaml` | `mail.apps.somemissing.info` | `passthrough` |
 | `selfoss.yaml` | `rss.nickv.me` | `passthrough` |
+| `sleep-analyzer/proxy.sleep-analyzer.yaml` | `sleep.apps.somemissing.info` | `passthrough` |
 
 - [ ] **Step 1: Add the cross-repository preflight.** In `scripts/check_policy_mount.py`, reconstruct the required read-only projection from the Deployment and immutable ConfigMaps. Reject unsafe paths, duplicate projected filenames, optional sources, missing or unmounted keys, missing `POLICY_DIR`, or non-projected volumes. Load the reconstructed directory with `Engine`. Compare its hostnames to all HTTPProxies referencing `projectcontour/python-envoy-authz`, including nested manifests (`papra/proxy.yaml`). Reject missing/extra hosts, disabled virtual host or route authorization, `failOpen: true`, missing `clientValidation.caSecret` or `clientValidation.crlSecret`, `skipClientCertValidation: true`, missing `HA_CRL` on the Deployment, and mismatched `FRIGATE_PROXY_HOST` / `VIKUNJA_HOST` bindings. Print the digest and sorted hostnames.
 
@@ -504,7 +505,7 @@ export INFRA="$HOME/Documents/workspace/infra/k8s-manifests/vmubtkube-a"
 uv run python -m scripts.check_policy_mount "$INFRA"
 ```
 
-- [ ] **Step 2: Verify existing proxies.** Confirm all seven HTTPProxies on `vmubtkube-a` `main` keep `caSecret`, `crlSecret: projectcontour/pki-crl`, extensionRef, Vikunja `withRequestBody`, WebSockets, and timeouts intact.
+- [ ] **Step 2: Verify existing proxies.** Confirm all eight HTTPProxies on `vmubtkube-a` `main` keep `caSecret`, `crlSecret: projectcontour/pki-crl`, extensionRef, Vikunja `withRequestBody`, WebSockets, and timeouts intact.
 - [ ] **Step 3: Populate the reviewed access matrix in `$INFRA/python-envoy-authz-policies.yaml`.** Compare intended grants against `$INFRA/homelab-pki/tofu/locals.tf`:
   - Human users: `nick` (devices `nick-desktop`, `nick-ipad`, `nick-xps`, `nick-pixel7`, `nick-p11pro`, `office-pc`, `nick-mbp`) and `kara` (`kara-iphone`, `kara-ipad`) — get the owner's per-host grant table before merging.
   - Service certificates: scope `sleep-worker` ONLY to `ha.apps.somemissing.info` and `blackbox-exporter` ONLY to `rss.nickv.me` so enforcement closes `SECURITY.md` Finding #4 without breaking `sleep-analyzer` or blackbox probes.
@@ -527,6 +528,7 @@ data:
       paseo.apps.somemissing.info: {rules: []}   # Replace with reviewed grants before merge
       papra.apps.somemissing.info: {rules: []}   # Replace with reviewed grants before merge
       mail.apps.somemissing.info: {rules: []}    # Replace with reviewed grants before merge
+      sleep.apps.somemissing.info: {rules: []}   # Replace with reviewed grants before merge
       rss.nickv.me:
         rules:
           # Plus reviewed human grants
@@ -577,7 +579,7 @@ volumes:
             items: [{key: integrations.yaml, path: 20-integrations.yaml}]
 ```
 
-- [ ] **Step 5: Verify the projection and failure modes before merging.** Run `uv run python -m scripts.check_policy_mount "$INFRA"` and `(cd "$INFRA" && bash .ci/validate.sh)`. Expect a digest, seven matching hostnames, and clean manifest validation. In a temporary copy verify nonzero exits on duplicate projected paths, missing key, missing `crlSecret`, and mismatched FQDN.
+- [ ] **Step 5: Verify the projection and failure modes before merging.** Run `uv run python -m scripts.check_policy_mount "$INFRA"` and `(cd "$INFRA" && bash .ci/validate.sh)`. Expect a digest, eight matching hostnames, and clean manifest validation. In a temporary copy verify nonzero exits on duplicate projected paths, missing key, missing `crlSecret`, and mismatched FQDN.
 - [ ] **Step 6: Commit separately.** Commit `scripts/check_policy_mount.py` and `tests/unit/test_policy_mount.py` in `python-envoy-authz`. Keep the `$INFRA` PR in draft until Stage 1 runs in production and the owner approves the real grants.
 
 ---
@@ -587,7 +589,7 @@ volumes:
 **Files:** `$INFRA/python-envoy-authz.yaml` and `$INFRA/python-envoy-authz-policies.yaml`. Use the existing CI-published digest, Renovate + Mergify, and Argo CD GitOps flow. No direct cluster writes.
 
 - [ ] **Step 1: Roll out Stage 1 safely with Mergify on.** Merge the opt-in `python-envoy-authz` PR (Tasks 1–6) to `main`. Wait for Woodpecker to push `:latest` and Renovate + Mergify + Argo CD to roll out the new image digest in `vmubtkube-a` while `POLICY_DIR` remains unset. Verify both replicas start cleanly, log that policy enforcement stays off, and keep serving existing traffic without errors. Check capacity for two replicas with required hostname anti-affinity before Stage 2 (if only two eligible nodes exist, use `strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}`).
-- [ ] **Step 2: Confirm live fail-closed CRL revocation remains healthy.** `python-envoy-authz.yaml` wires `HA_CRL`, `configure_crl` fails closed on empty/unparseable/`nextUpdate`-less/expired CRLs (PR #81), all seven HTTPProxies enforce `crlSecret: projectcontour/pki-crl` (`vmubtkube-a` #1712), `early_regenerate = "72h"` refreshes the CRL early, and `PkiCrlRefreshStale` monitors refresh health. Removing a PKI Secret alone still does not revoke a leaf (add its serial to `local.revoked_serials`), and existing Vikunja sessions/tokens outlive revocation until expiry.
+- [ ] **Step 2: Confirm live fail-closed CRL revocation remains healthy.** `python-envoy-authz.yaml` wires `HA_CRL`, `configure_crl` fails closed on empty/unparseable/`nextUpdate`-less/expired CRLs (PR #81), all eight HTTPProxies enforce `crlSecret: projectcontour/pki-crl` (`vmubtkube-a` #1712), `early_regenerate = "72h"` refreshes the CRL early, and `PkiCrlRefreshStale` monitors refresh health. Removing a PKI Secret alone still does not revoke a leaf (add its serial to `local.revoked_serials`), and existing Vikunja sessions/tokens outlive revocation until expiry.
 - [ ] **Step 3: Activate Stage 2 in `vmubtkube-a`.** Once the Stage 1 image runs on both replicas and the owner has signed off on every host's grants in `python-envoy-authz-policies.yaml`, merge the `$INFRA` PR (`python-envoy-authz.yaml` + `python-envoy-authz-policies.yaml`) after passing `check_policy_mount.py` and `bash .ci/validate.sh`. During the roll, old pods stay on legacy mode until drained. Do not consider a restriction active until all old endpoints drain.
 - [ ] **Step 4: Verify active state using read-only checks.** Expect two ready replicas, only new pod IPs on the service, and identical policy digests matching preflight.
 
@@ -601,7 +603,7 @@ kubectl -n projectcontour logs -l app=python-envoy-authz --prefix --tail=-1 | gr
 - [ ] **Step 5: Prove outcomes across both replicas.**
   - Allowed and denied devices sharing a UID; fingerprint forbid alongside a renewed leaf; permitted passthrough without header mutation.
   - Frigate `/api/metrics` without a cert from an RFC1918 IPv4 source succeeds (injecting `X-Proxy-Secret`); public IPv4, IPv6, adjacent path (`/api/metrics?x=1`, `/api/metrics/`), and invalid cert deny.
-  - Service certs: `sleep-worker` succeeds on `ha.apps.somemissing.info` and gets 403 on the other six hosts; `blackbox-exporter` succeeds on `rss.nickv.me` (blackbox probe green) and gets 403 on the other six hosts.
+  - Service certs: `sleep-worker` succeeds on `ha.apps.somemissing.info` and gets 403 on the other seven hosts; `blackbox-exporter` succeeds on `rss.nickv.me` (blackbox probe green) and gets 403 on the other seven hosts.
   - Vikunja browser bootstrap, callback, and API access succeed for permitted devices (with `Cache-Control: no-store` on `/oauth/authorize` and token responses), and an excluded device carrying a cached bearer gets 403 before federation.
 - [ ] **Step 6: Rehearse failure and recovery.** Confirm a malformed policy file stops a new pod from starting and a missing non-optional ConfigMap key stops mounting. For policy rollback, revert the Deployment to the previous immutable ConfigMap names while keeping `POLICY_DIR` set. For an emergency engine rollback during Stage 2, unset `POLICY_DIR` in `python-envoy-authz.yaml` (no image-pin conflict with Renovate/Mergify); because unsetting `POLICY_DIR` restores the broad certificate gate, prefer fixing the policy or closing the affected host when practical.
 
@@ -614,8 +616,8 @@ kubectl -n projectcontour logs -l app=python-envoy-authz --prefix --tail=-1 | gr
 - [ ] **Step 1: Make `POLICY_DIR` mandatory.** Change `Settings.policy_dir` default from `None` to `"/etc/envoy-authz/policy.d"` (type `str`, rejecting empty/whitespace strings at startup).
 - [ ] **Step 2: Delete the legacy authorization path.** Remove `_check_legacy`, hardcoded `FRIGATE_HOST`, and the procedural `_is_rfc1918_ipv4` Frigate `/api/metrics` bypass from `envoy_authz/grpc_service.py`. Run `rg -n 'FRIGATE_HOST|frigate_metrics_bypass|/api/metrics|_check_legacy|http.host ==|host ==' envoy_authz/grpc_service.py` and expect no matches.
 - [ ] **Step 3: Clean up tests and docs.** Remove legacy-mode-only tests, add a startup test confirming a missing default `POLICY_DIR` fails startup, update `README.md` and `docs/federation.md` to drop Stage 1 opt-in wording, and update `SECURITY.md` Finding #4 to **Fixed** (and note the enforced UID charset in the residual-risk section).
-- [ ] **Step 4: Verify and merge.** Run `uv run ruff check .`, `python3 -I scripts/check_lock_sources.py uv.lock`, `uv run pytest`, and a `docker build` + `--read-only` smoke test. Merge to `main`; because `vmubtkube-a` already sets `POLICY_DIR` and mounts the projected ConfigMaps, Renovate and Mergify promote the cleanup image safely.
+- [ ] **Step 4: Verify and merge.** Run `uv run ruff check .`, `uv run --no-sync python -I scripts/gen_protos.py`, `uv run pytest`, and a `docker build` + `--read-only` smoke test. Merge to `main`; because `vmubtkube-a` already sets `POLICY_DIR` and mounts the projected ConfigMaps, Renovate and Mergify promote the cleanup image safely.
 
 ## Completion criteria
 
-All seven protected hostnames, both service-certificate scopes (`sleep-worker`, `blackbox-exporter`), and the RFC1918-restricted public Frigate metrics rule live in Git. Adding a passthrough policy host or changing a grant requires only configuration. After Stage 3, no hardcoded host/path branch or successful certificate verification alone can grant access. Missing policy, unknown selectors, invalid CIDRs, credential destination drift, missing `crlSecret`/`HA_CRL`, unknown hosts, and Cedar errors fail closed. Header overwrite (`append` unset), `Cache-Control: no-store`, `_sanitize_path` truncation, `uv` lock checks, and hardened non-root image builds all stay intact.
+All eight protected hostnames, both service-certificate scopes (`sleep-worker`, `blackbox-exporter`), and the RFC1918-restricted public Frigate metrics rule live in Git. Adding a passthrough policy host or changing a grant requires only configuration. After Stage 3, no hardcoded host/path branch or successful certificate verification alone can grant access. Missing policy, unknown selectors, invalid CIDRs, credential destination drift, missing `crlSecret`/`HA_CRL`, unknown hosts, and Cedar errors fail closed. Header overwrite (`append` unset), `Cache-Control: no-store`, `_sanitize_path` truncation, `uv` lock checks, and hardened non-root image builds all stay intact.

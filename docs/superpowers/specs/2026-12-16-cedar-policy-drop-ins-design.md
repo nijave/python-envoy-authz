@@ -305,8 +305,8 @@ from serving. No partial load, live file watcher or request-time file I/O.
 The gRPC workers share one immutable compiled snapshot.
 
 The project manages dependencies with `uv` (`pyproject.toml` and `uv.lock`).
-CI runs `python3 -I scripts/check_lock_sources.py uv.lock` before installing
-any dependency. The hardened runtime image installs only prebuilt wheels with
+CI compiles the vendored Envoy protos with `uv run --no-sync python -I
+scripts/gen_protos.py` before the test and image steps. The hardened runtime image installs only prebuilt wheels with
 `uv sync --locked --no-dev --no-build` into a root-owned read-only `/opt/venv`,
 pins the Python base image and `grpc_health_probe` by digest, runs as non-root
 `USER app` (UID 1000) under `readOnlyRootFilesystem: true`, and excludes
@@ -368,11 +368,13 @@ debugging.
 ## Migration and rollback
 
 1. **Inventory the target GitOps revision.** `vmubtkube-a` `main` currently
-   protects seven HTTPProxies: Home Assistant (`ha.apps.somemissing.info`),
+   protects eight HTTPProxies: Home Assistant (`ha.apps.somemissing.info`),
    Frigate (`frigate.apps.somemissing.info`), Vikunja
    (`vikunja.apps.somemissing.info`), Paseo (`paseo.apps.somemissing.info`),
    Papra (`papra.apps.somemissing.info`, in its separate Argo application),
-   SnappyMail (`mail.apps.somemissing.info`), and Selfoss (`rss.nickv.me`).
+   SnappyMail (`mail.apps.somemissing.info`), Selfoss (`rss.nickv.me`), and
+   Sleep Analyzer (`sleep-analyzer/proxy.sleep-analyzer.yaml`,
+   `sleep.apps.somemissing.info`, passthrough).
    Verify the protected set again before deployment.
 2. **Review real grants per policy host with the owner.** Account for both
    human users (`nick`, `kara`) and the service certificates in
@@ -422,7 +424,7 @@ The cluster now enforces revocation fail-closed as a separate PKI control:
 `python-envoy-authz` PR #81 makes `configure_crl` reject empty, unparseable,
 `nextUpdate`-less or expired CRLs at startup, and `vmubtkube-a` PR #1712 wires
 `HA_CRL` into the Deployment, delegates `projectcontour/pki-crl`, sets
-`crlSecret: projectcontour/pki-crl` on all seven protected HTTPProxies,
+`crlSecret: projectcontour/pki-crl` on all eight protected HTTPProxies,
 regenerates the CRL 72 hours early, and alerts via `PkiCrlRefreshStale`.
 Removing a device Secret alone still does not revoke an issued leaf; add its
 serial to `local.revoked_serials` in `homelab-pki/tofu/locals.tf`. Issued
@@ -444,7 +446,7 @@ Coordinate merges with in-flight gRPC client-certificate authentication work
 | The same request matches a group permit and a device forbid. Reverse the rules. | Both orders deny. A different owner with the same device label stays unaffected. |
 | Request Frigate `/api/metrics` without a cert from RFC1918 IPv4, public IPv4, IPv6, and a missing source address. | RFC1918 IPv4 permits and injects `X-Proxy-Secret` (overwriting any client header); public IPv4, IPv6, and missing source addresses deny. |
 | Remove the public rule, then move it to another eligible test host. | Only the configured host, exact path, and matching `source_ip` admit anonymous requests. |
-| Test `sleep-worker` and `blackbox-exporter` service certs across all seven hosts. | `sleep-worker` succeeds only on `ha.apps.somemissing.info`; `blackbox-exporter` succeeds only on `rss.nickv.me`; both get 403 on all other hosts. |
+| Test `sleep-worker` and `blackbox-exporter` service certs across all eight hosts. | `sleep-worker` succeeds only on `ha.apps.somemissing.info`; `blackbox-exporter` succeeds only on `rss.nickv.me`; both get 403 on all other hosts. |
 | Supply an invalid leaf, a missing UID, an ambiguous DNS SAN or an unknown host. | No access or credential injection. Missing TLS credentials may fail at the handshake on mandatory-mTLS proxies. |
 | Omit the application context or supply a conflicting context and header. | Only the normalized hostname selects the policy host. Unknown hosts deny even with a known application name. |
 | Send a permitted user's cached bearer from an excluded device to the API, bootstrap and OAuth paths. | All deny before any federation work. Allowed clients keep header overwrite (`append` unset), `Cache-Control: no-store`, and sanitized/truncated logged paths. |

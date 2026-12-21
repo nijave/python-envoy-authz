@@ -17,6 +17,9 @@ __pycache__/
 # Tests and docs (not needed at runtime)
 tests/
 docs/
+# Sample policies and operator-supplied local TLS keys never enter the image.
+examples/
+tls/
 
 # IDE and local agent/review artifacts
 .idea/

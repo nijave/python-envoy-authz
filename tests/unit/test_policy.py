@@ -170,6 +170,12 @@ def test_diagnostics_veto_allow(monkeypatch, engine):
     assert decide(engine, SHELL, facts()) is None
 
 
+def test_compose_policy():
+    engine = Engine(Path(__file__).parents[2] / "examples/policy.d")
+    assert engine.decide("vikunja.local", "/", facts()) == "vikunja"
+    assert engine.decide("vikunja.local", "/", None) is None
+
+
 def test_invalid_facts_cannot_become_anonymous_on_public_route(engine):
     assert decide(engine, FRIGATE, {}, "/api/metrics", "10.0.0.1") is None
 

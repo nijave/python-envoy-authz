@@ -1,8 +1,8 @@
 # mTLS → OAuth2 Federation
 
-This service is an Envoy **external authorization** (ext_authz) gRPC server that
-adds an OAuth2/OIDC **federation** layer on top of the existing mTLS + Frigate
-proxy-secret authorization.
+This guide covers the `vikunja` plugin. When `POLICY_DIR` is set, the
+[authorization policy](../README.md#policy) gates every request before the
+plugin runs, including requests with a cached bearer and OAuth callbacks.
 
 ## Topology
 
@@ -28,14 +28,18 @@ Envoy terminates the client mTLS certificate and forwards the verified cert PEM
 
 1. The service verifies the cert against the configured HA CA (+ CRL) and
    demands the `clientAuth` EKU.
-2. On the **Frigate path** (`host == FRIGATE_HOST`) the existing behavior holds:
-   inject `X-Proxy-Secret`. Federation does **not** run there. The anonymous
-   (no client cert) exemption for `/api/metrics` only applies to requests whose
-   downstream source address is an RFC1918 IPv4 address (10.0.0.0/8,
-   172.16.0.0/12, 192.168.0.0/16); public, IPv6 or missing source addresses
-   fail closed, while a valid client certificate is accepted from any source.
-3. If a provider **claims** the request host (its `hosts` allowlist, see
-   `providers.yaml`), the service derives a stable subject from the cert, then:
+2. **Policy gate (opt-in during Stage 1).** When `POLICY_DIR` is set, the
+   request hostname selects the policy host and Cedar evaluates its rules
+   against the verified facts and the raw path. A denial returns HTTP 403
+   before the service touches any session, provider, or login response — the
+   `vikunja` plugin below runs only on a permit. When `POLICY_DIR` is unset,
+   the legacy gate applies instead: the Frigate path (`host == FRIGATE_HOST`)
+   injects `X-Proxy-Secret` with federation never running there, the anonymous
+   `/api/metrics` exemption stays restricted to RFC1918 IPv4 sources, and any
+   provider-claimed host federates as described below.
+3. On a permitted request whose host a provider **claims** (its `hosts`
+   allowlist, see `providers.yaml`), the service derives a stable subject from
+   the cert, then:
    - Vikunja's **own OIDC paths** (the frontend callback route and the backend
      endpoint that redeems a code) pass through **untouched** — see
      [Browser bootstrap](#browser-bootstrap-document-navigations) below.
@@ -45,7 +49,7 @@ Envoy terminates the client mTLS certificate and forwards the verified cert PEM
    - Everything else **federates**: it runs the `get_bearer` decision ladder,
      and either injects `Authorization: Bearer <token>` upstream, lets the
      client's own bearer through unchanged, or denies.
-4. Any other allowed host passes through with **no header**. Host scoping is
+4. Any other permitted host passes through with **no header**. Host scoping is
    an allowlist on purpose: attaching this ext_authz to a new vhost must not
    silently start injecting some other backend's bearer over the client's own
    credential.
@@ -181,8 +185,7 @@ OP handles a real browser page load instead):
 - `retryable=False` (terminal `4xx`) → `PERMISSION_DENIED` + HTTP **401 Unauthorized**.
 - Both carry the body `{"error": "Unauthorized"}`.
 
-> Note: the pre-existing Frigate/mTLS deny path still uses **403 Forbidden**;
-> aligning it with this 401/503 scheme is a possible future change.
+Policy denials return **403 Forbidden** before this federation step.
 
 ## The OAuth2/OIDC Provider (OP)
 
@@ -270,6 +273,9 @@ never leak in repr/logs.
 | `FRIGATE_X_PROXY_SECRET` | *(required)* | Frigate proxy secret |
 | `HA_CA_CERTIFICATE` | *(required)* | mTLS client-cert CA PEM |
 | `HA_CRL` | *(unset)* | CRL PEM (optional) |
+| `POLICY_DIR` | *(unset)* | Cedar policy directory. Opt-in during Stage 1: unset keeps the legacy gate; once set, enforcement is strict with no fallback and an empty or invalid directory fails startup (Stage 3 makes `/etc/envoy-authz/policy.d` the mandatory default) |
+| `DEVICE_DOMAIN` | `ha.apps.somemissing.info` | DNS suffix device certificates must present |
+| `FRIGATE_PROXY_HOST` | *(unset)* | Host the `frigate_proxy` plugin may inject `X-Proxy-Secret` for; a credential-destination limit, never an authorization |
 | `IDP_ISSUER` | *(unset)* | OP issuer URL. Required **to enable federation** |
 | `SECRET_KEY` | *(unset)* | Signs stateless OP auth codes (`itsdangerous`). Required to enable federation |
 | `PROVIDERS_FILE` | *(unset)* | Path to providers config. Required to enable federation |
@@ -329,3 +335,8 @@ RUN_INTEGRATION=1 TLS_CA=<server-ca.pem> \
   TLS_CLIENT_CERT=<client.crt> TLS_CLIENT_KEY=<client.key> \
   uv run pytest tests/integration/test_integration_vikunja.py -v
 ```
+
+The compose sets `POLICY_DIR` and mounts `examples/policy.d` read-only, so the
+federator starts in Cedar mode. Set the UID in
+`examples/policy.d/tasks.yaml` to your client certificate's USER_ID before
+running the test.

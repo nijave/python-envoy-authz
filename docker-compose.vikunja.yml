@@ -54,6 +54,11 @@ services:
       # host=vikunja.local.
       VIKUNJA_HOST: "vikunja.local"
       VIKUNJA_SESSION_SECRET: "integration-secret"
+      # POLICY_DIR is opt-in during Stage 1: setting it here switches the
+      # federator from the legacy certificate gate to strict Cedar enforcement
+      # backed by ./examples/policy.d. An empty or invalid directory fails
+      # startup; there is no fallback.
+      POLICY_DIR: "/etc/envoy-authz/policy.d"
       # --- transport ---
       GRPC_PORT: "9090"                        # ext_authz gRPC (matches the test)
       HTTP_PORT: "5001"                        # OP HTTPS (discovery/JWKS/token/userinfo)
@@ -61,6 +66,10 @@ services:
       TLS_KEY_PATH: "/var/lib/tls/tls.key"
     volumes:
       - ./envoy_authz/providers.yaml:/etc/envoy-authz/providers.yaml:ro
+      # Cedar ACL policy (version 1 YAML files), loaded once at startup. Set
+      # the UID in examples/policy.d/tasks.yaml to your client certificate's
+      # USER_ID.
+      - ./examples/policy.d:/etc/envoy-authz/policy.d:ro
       # Operator-supplied TLS material (see prerequisites above):
       - ./tls/tls.crt:/var/lib/tls/tls.crt:ro
       - ./tls/tls.key:/var/lib/tls/tls.key:ro
