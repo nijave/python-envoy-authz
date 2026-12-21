@@ -24,7 +24,7 @@ RUN python3 -I scripts/gen_protos.py --out /gen
 
 FROM base
 
-COPY --from=ghcr.io/grpc-ecosystem/grpc-health-probe:v0.4.37@sha256:9068a47ef9e01022a3162cbd15ba449437dec47be79154d12a09a15cf8861388 \
+COPY --from=ghcr.io/grpc-ecosystem/grpc-health-probe:v0.4.65@sha256:f001ffa19b799e0e4b4e1f5aaffd01c0f5545cf154b72950e2099815970b4065 \
     /ko-app/grpc-health-probe /usr/local/bin/grpc_health_probe
 
 # uv is mounted only for this step, so it is not in the final image.
