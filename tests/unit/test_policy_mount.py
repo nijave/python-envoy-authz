@@ -185,6 +185,36 @@ def test_missing_ha_crl_env_rejected(tmp_path):
         check(doc)
 
 
+@pytest.mark.parametrize(
+    "crl_entry",
+    [
+        {"name": "HA_CRL", "value": ""},
+        {"name": "HA_CRL", "value": "   \n\t "},
+        {"name": "HA_CRL", "value": None},
+        {"name": "HA_CRL"},
+        {"name": "HA_CRL", "valueFrom": {}},
+    ],
+    ids=[
+        "empty-literal",
+        "whitespace-literal",
+        "null-value",
+        "bare-entry",
+        "empty-ref",
+    ],
+)
+def test_empty_ha_crl_env_rejected(tmp_path, crl_entry):
+    root = stage(tmp_path)
+    path = root / "python-envoy-authz.yaml"
+    docs = list(yaml.safe_load_all(path.read_text()))
+    env_list = docs[0]["spec"]["template"]["spec"]["containers"][0]["env"]
+    docs[0]["spec"]["template"]["spec"]["containers"][0]["env"] = [
+        crl_entry if e["name"] == "HA_CRL" else e for e in env_list
+    ]
+    path.write_text(yaml.safe_dump_all(docs))
+    with pytest.raises(PolicyMountError, match="HA_CRL"):
+        check(root)
+
+
 def test_conflicting_application_context_ignored(tmp_path):
     doc = proxy("tasks.example.test")
     for section in (

@@ -51,10 +51,21 @@ def _projected_engine(root: Path) -> tuple[Engine, dict[str, str]]:
     containers = [c for c in pod.get("containers", []) if c.get("name") == AUTHZ]
     _require(len(containers) == 1, "expected exactly one python-envoy-authz container")
     container = containers[0]
-    env = {e["name"]: e.get("value") for e in container.get("env", [])}
-    # `HA_CRL` may carry either a literal value or a secretKeyRef; presence in
-    # the env list is what the fail-closed CRL check (PR #81) requires.
-    _require("HA_CRL" in env, "missing HA_CRL environment on the Deployment")
+    env_entries = {e["name"]: e for e in container.get("env", [])}
+    env = {name: entry.get("value") for name, entry in env_entries.items()}
+    # `HA_CRL` must either come from a non-empty `valueFrom` source (which
+    # cannot be read offline) or carry a non-blank literal value; an explicit
+    # empty or whitespace literal fails `configure_crl` at startup (PR #81).
+    crl_entry = env_entries.get("HA_CRL")
+    _require(crl_entry is not None, "missing HA_CRL environment on the Deployment")
+    crl_value = crl_entry.get("value")
+    crl_from = crl_entry.get("valueFrom")
+    has_crl_literal = isinstance(crl_value, str) and bool(crl_value.strip())
+    has_crl_from = isinstance(crl_from, dict) and bool(crl_from)
+    _require(
+        has_crl_literal or has_crl_from,
+        "HA_CRL environment must set a non-empty value or valueFrom",
+    )
     policy_dir = env.get("POLICY_DIR") or ""
     _require(bool(policy_dir.strip()), "missing POLICY_DIR environment")
     mounts = [
