@@ -88,8 +88,8 @@ spec:
               secretKeyRef:
                 name: ca-ha-homelab-somemissing-info-tls
                 key: ca.crt
-          # Opt-in Cedar policy directory (Stage 1). Once set, enforcement is
-          # strict: an empty or unloadable directory fails startup.
+          # Mandatory Cedar policy directory: an empty or unloadable directory
+          # fails startup.
           - name: POLICY_DIR
             value: /etc/envoy-authz/policy.d
           # Example OpenTelemetry config. Tracing is opt-in: it stays disabled

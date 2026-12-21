@@ -4,7 +4,9 @@ import pytest
 from envoy.type.v3 import http_status_pb2
 from google.rpc import code_pb2
 
-from envoy_authz.grpc_service import FRIGATE_HOST
+# The legacy hardcoded Frigate host constant is gone; the policy file now
+# owns this hostname, so tests pin it directly.
+FRIGATE_HOST = "frigate.apps.somemissing.info"
 
 
 def _header_value(response, key: str) -> str | None:

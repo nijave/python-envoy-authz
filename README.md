@@ -17,10 +17,8 @@ See **[docs/federation.md](docs/federation.md)** for the full topology, the
 `get_bearer` decision ladder, the OP endpoints, the deny policy, and the
 `providers.yaml` schema.
 
-Setting `POLICY_DIR` also switches the service to a compiled Cedar policy gate
-that runs before any of the above (see [Policy](#policy) below). During Stage 1
-this is opt-in: unset, the service keeps the legacy certificate gate exactly as
-it was.
+Cedar policy enforcement is mandatory: the compiled Cedar policy gate runs
+before any of the above (see [Policy](#policy) below).
 
 ## Policy
 
@@ -31,12 +29,11 @@ defaults to denied**: a verified certificate alone grants nothing, a matching
 Cedar evaluation error returns HTTP 403. Only a permit can trigger the host's
 configured `plugin`; a plugin exception also fails closed.
 
-`POLICY_DIR` is opt-in during Stage 1. Unset, the service keeps its legacy
-behavior: the certificate gate, the RFC1918-restricted anonymous Frigate
-`/api/metrics` exemption, and the Vikunja federation allowlist. Once set,
-enforcement is strict with no fallback — a missing, empty, or invalid policy
-directory fails startup. Stage 3 makes `/etc/envoy-authz/policy.d` the
-mandatory default.
+`POLICY_DIR` is mandatory and defaults to `/etc/envoy-authz/policy.d`; a
+missing, empty, or invalid policy directory fails startup. The RFC1918
+restriction on anonymous Frigate `/api/metrics` access and the Vikunja
+federation allowlist are enforced through the policy files and plugin
+bindings rather than hardcoded branches.
 
 Under `hosts`, use canonical lowercase DNS hostnames as keys; each hostname is
 also the Cedar resource ID and owns its entire rules list. Use `rules: []` to
@@ -133,7 +130,7 @@ version imports a file from a directory that `vendir.yml` does not include,
 ## Configuration
 
 All configuration is environment-driven (`pydantic-settings`); secrets are
-`SecretStr`. `POLICY_DIR` (opt-in during Stage 1), `DEVICE_DOMAIN` (default
+`SecretStr`. `POLICY_DIR` (mandatory, default `/etc/envoy-authz/policy.d`), `DEVICE_DOMAIN` (default
 `ha.apps.somemissing.info`), and `FRIGATE_PROXY_HOST` join the existing
 variables; see [Policy](#policy) for their exact contract. The full variable
 table and the downstream-provider schema live in

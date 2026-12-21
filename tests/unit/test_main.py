@@ -165,13 +165,17 @@ def test_lifespan_flushes_tracer_provider(monkeypatch, tmp_path):
     fake_provider.shutdown.assert_called_once_with()
 
 
-def test_lifespan_loads_providers_and_wires_federator(monkeypatch, tmp_path):
+def test_lifespan_loads_providers_and_wires_federator(
+    monkeypatch, tmp_path, service_policy
+):
     """The lifespan also loads providers, seeds the OP store, and wires the
     federator module globals — then tears them down on shutdown."""
     from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
+    # POLICY_DIR is mandatory; point it at a valid snapshot directory.
+    monkeypatch.setenv("POLICY_DIR", str(service_policy))
     monkeypatch.setenv("IDP_ISSUER", "https://idp.test")
     monkeypatch.setenv("SECRET_KEY", "test-secret-key")
     monkeypatch.setenv("PROVIDERS_FILE", str(tmp_path / "providers.yaml"))
@@ -201,17 +205,18 @@ def test_lifespan_loads_providers_and_wires_federator(monkeypatch, tmp_path):
     fake_server.stop.assert_called_once_with(grace=10)
 
 
-def test_lifespan_skips_federation_when_not_configured(monkeypatch, tmp_path):
+def test_lifespan_skips_federation_when_not_configured(
+    monkeypatch, tmp_path, service_policy
+):
     """Federation is opt-in. With the pre-federation env set (the shipped k8s
     manifest) startup must succeed and simply not wire the federator, rather
-    than failing validation and taking the mTLS + Frigate gate down with it.
-
-    Without POLICY_DIR this also exercises the Stage 1 opt-in startup: the
-    legacy certificate gate stays active and no policy directory is loaded."""
+    than failing validation and taking the mTLS gate down with it."""
     from envoy_authz.plugins import vikunja as vikunja_plugin
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
+    # POLICY_DIR is mandatory; point it at a valid snapshot directory.
+    monkeypatch.setenv("POLICY_DIR", str(service_policy))
     for name in ("IDP_ISSUER", "SECRET_KEY", "PROVIDERS_FILE"):
         monkeypatch.delenv(name, raising=False)
 
@@ -233,7 +238,9 @@ def test_lifespan_skips_federation_when_not_configured(monkeypatch, tmp_path):
     fake_server.stop.assert_called_once_with(grace=10)
 
 
-def test_failed_grpc_startup_does_not_leak_the_federator_pool(monkeypatch, tmp_path):
+def test_failed_grpc_startup_does_not_leak_the_federator_pool(
+    monkeypatch, tmp_path, service_policy
+):
     """build_grpc_server runs after init_federator (e.g. missing TLS material),
     so its failure must still release the httpx pool."""
     import pytest
@@ -242,6 +249,9 @@ def test_failed_grpc_startup_does_not_leak_the_federator_pool(monkeypatch, tmp_p
 
     monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
     monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
+    # POLICY_DIR is mandatory; point it at a valid snapshot directory so the
+    # failure comes from the missing TLS material, not the policy load.
+    monkeypatch.setenv("POLICY_DIR", str(service_policy))
     monkeypatch.setenv("IDP_ISSUER", "https://idp.test")
     monkeypatch.setenv("SECRET_KEY", "test-secret-key")
     monkeypatch.setenv("PROVIDERS_FILE", str(tmp_path / "providers.yaml"))
@@ -310,3 +320,28 @@ def test_build_grpc_server_honours_configured_worker_count(
     monkeypatch, tmp_path, ha_config
 ):
     assert _build_and_capture_pool(monkeypatch, tmp_path, ha_config, 17) == 17
+
+
+def test_lifespan_fails_to_start_when_policy_directory_is_missing(
+    monkeypatch, tmp_path
+):
+    """POLICY_DIR is mandatory: a missing policy directory must stop startup
+    (the gRPC server never starts serving)."""
+    import pytest
+
+    monkeypatch.setenv("FRIGATE_X_PROXY_SECRET", "x")
+    monkeypatch.setenv("HA_CA_CERTIFICATE", _self_signed_ca_pem())
+    monkeypatch.setenv("POLICY_DIR", str(tmp_path / "missing-policy.d"))
+    for name in ("IDP_ISSUER", "SECRET_KEY", "PROVIDERS_FILE"):
+        monkeypatch.delenv(name, raising=False)
+
+    app = MagicMock()
+
+    async def run():
+        async with main_module.lifespan(app):
+            pass
+
+    # The real build_grpc_server constructs AuthorizationService, whose policy
+    # load raises before the (absent) TLS material is even opened.
+    with pytest.raises((OSError, ValueError)):
+        asyncio.run(run())

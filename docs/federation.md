@@ -28,15 +28,13 @@ Envoy terminates the client mTLS certificate and forwards the verified cert PEM
 
 1. The service verifies the cert against the configured HA CA (+ CRL) and
    demands the `clientAuth` EKU.
-2. **Policy gate (opt-in during Stage 1).** When `POLICY_DIR` is set, the
-   request hostname selects the policy host and Cedar evaluates its rules
-   against the verified facts and the raw path. A denial returns HTTP 403
-   before the service touches any session, provider, or login response — the
-   `vikunja` plugin below runs only on a permit. When `POLICY_DIR` is unset,
-   the legacy gate applies instead: the Frigate path (`host == FRIGATE_HOST`)
-   injects `X-Proxy-Secret` with federation never running there, the anonymous
-   `/api/metrics` exemption stays restricted to RFC1918 IPv4 sources, and any
-   provider-claimed host federates as described below.
+2. **Policy gate (mandatory).** The request hostname selects the policy host
+   and Cedar evaluates its rules against the verified facts and the raw path.
+   A denial returns HTTP 403 before the service touches any session, provider,
+   or login response — the `vikunja` plugin below runs only on a permit. The
+   RFC1918 restriction on anonymous Frigate `/api/metrics` access and the
+   Frigate `X-Proxy-Secret` injection (with federation never running there)
+   are policy rules and plugin bindings instead of hardcoded branches.
 3. On a permitted request whose host a provider **claims** (its `hosts`
    allowlist, see `providers.yaml`), the service derives a stable subject from
    the cert, then:
@@ -273,7 +271,7 @@ never leak in repr/logs.
 | `FRIGATE_X_PROXY_SECRET` | *(required)* | Frigate proxy secret |
 | `HA_CA_CERTIFICATE` | *(required)* | mTLS client-cert CA PEM |
 | `HA_CRL` | *(unset)* | CRL PEM (optional) |
-| `POLICY_DIR` | *(unset)* | Cedar policy directory. Opt-in during Stage 1: unset keeps the legacy gate; once set, enforcement is strict with no fallback and an empty or invalid directory fails startup (Stage 3 makes `/etc/envoy-authz/policy.d` the mandatory default) |
+| `POLICY_DIR` | `/etc/envoy-authz/policy.d` | Cedar policy directory (mandatory). An empty or invalid directory fails startup; there is no fallback |
 | `DEVICE_DOMAIN` | `ha.apps.somemissing.info` | DNS suffix device certificates must present |
 | `FRIGATE_PROXY_HOST` | *(unset)* | Host the `frigate_proxy` plugin may inject `X-Proxy-Secret` for; a credential-destination limit, never an authorization |
 | `IDP_ISSUER` | *(unset)* | OP issuer URL. Required **to enable federation** |
