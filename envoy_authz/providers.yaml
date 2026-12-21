@@ -8,8 +8,10 @@
 # rather than silently fall back to a value published in this repo.
 providers:
   vikunja:
-    # ALLOWLIST of Envoy request hosts that federate to this backend. A host
-    # matching no provider is allowed through with no header injected.
+    # ALLOWLIST of Envoy request hosts that federate to this backend. With
+    # POLICY_DIR enabled, Cedar decides which requests reach a host at all;
+    # this list then only limits which of those hosts get a bearer injected.
+    # A host matching no provider is allowed through with no header injected.
     hosts:
       - "${VIKUNJA_HOST:-vikunja.apps.somemissing.info}"
     client_id: "${VIKUNJA_CLIENT_ID:-vikunja}"
