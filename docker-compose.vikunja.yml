@@ -54,10 +54,8 @@ services:
       # host=vikunja.local.
       VIKUNJA_HOST: "vikunja.local"
       VIKUNJA_SESSION_SECRET: "integration-secret"
-      # POLICY_DIR is opt-in during Stage 1: setting it here switches the
-      # federator from the legacy certificate gate to strict Cedar enforcement
-      # backed by ./examples/policy.d. An empty or invalid directory fails
-      # startup; there is no fallback.
+      # POLICY_DIR is mandatory: Cedar enforcement is backed by
+      # ./examples/policy.d. An empty or invalid directory fails startup.
       POLICY_DIR: "/etc/envoy-authz/policy.d"
       # --- transport ---
       GRPC_PORT: "9090"                        # ext_authz gRPC (matches the test)

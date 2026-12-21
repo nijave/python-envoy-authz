@@ -8,6 +8,7 @@ import logging
 import time
 
 import httpx
+import pytest
 import respx
 from envoy.type.v3 import http_status_pb2
 from google.rpc import code_pb2
@@ -406,24 +407,26 @@ def test_check_frigate_path_still_injects_x_proxy_secret(
     assert called["n"] == 0
 
 
-def test_is_rfc1918_ipv4_fail_closed(grpc_servicer, check_request):
-    """The helper grants the bypass only for parseable RFC1918 IPv4 sources;
-    empty, malformed and IPv6 input must all be rejected (fail closed)."""
-    from envoy_authz.grpc_service import FRIGATE_HOST, _is_rfc1918_ipv4
-
-    assert _is_rfc1918_ipv4("10.1.2.3")
-    assert _is_rfc1918_ipv4("172.16.0.1")
-    assert _is_rfc1918_ipv4("192.168.0.1")
-    assert not _is_rfc1918_ipv4("")  # unset protobuf field
-    assert not _is_rfc1918_ipv4("203.0.113.7")
-    assert not _is_rfc1918_ipv4("172.32.0.1")
-    assert not _is_rfc1918_ipv4("::1")
-    assert not _is_rfc1918_ipv4("not-an-address")
-
-    # End-to-end: an unset source address must not satisfy the bypass.
-    req = check_request(host=FRIGATE_HOST, path="/api/metrics")
+@pytest.mark.parametrize(
+    "source_address",
+    [None, "203.0.113.7", "172.32.0.1", "::1", "not-an-address"],
+)
+def test_public_metrics_rule_fails_closed_on_bad_sources(
+    grpc_servicer, check_request, source_address
+):
+    """The public /api/metrics rule grants only RFC1918 IPv4 sources through
+    its Cedar `source_ip` list: an unset, public, just-outside-range, IPv6 or
+    malformed downstream address fails closed (PR #82 semantics), now
+    end-to-end through the policy engine instead of a Python helper."""
+    req = check_request(
+        host="frigate.apps.somemissing.info",
+        path="/api/metrics",
+        source_address=source_address,
+    )
     resp = grpc_servicer.servicer.Check(req, None)
     assert resp.status.code == code_pb2.PERMISSION_DENIED
+    leaked = {h.header.key for h in resp.denied_response.headers}
+    assert "X-Proxy-Secret" not in leaked
 
 
 def test_check_frigate_x_proxy_secret_overwrites_existing_header(

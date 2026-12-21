@@ -81,6 +81,7 @@ def test_settings_preserves_env_names_and_defaults(
     monkeypatch.delenv("HA_CRL", raising=False)
     monkeypatch.delenv("GRPC_PORT", raising=False)
     monkeypatch.delenv("HTTP_PORT", raising=False)
+    monkeypatch.delenv("POLICY_DIR", raising=False)
 
     s = Settings()
     assert s.frigate_x_proxy_secret.get_secret_value() == frigate_secret
@@ -88,6 +89,8 @@ def test_settings_preserves_env_names_and_defaults(
     assert s.ha_crl is None
     assert s.idp_issuer == "https://idp.example.com"
     assert s.secret_key.get_secret_value() == "test-secret-key"
+    # POLICY_DIR is mandatory with a shipped default; there is no None sentinel.
+    assert s.policy_dir == "/etc/envoy-authz/policy.d"
     assert s.grpc_port == 5000
     assert s.http_port == 5001
     assert s.code_ttl_seconds == 10

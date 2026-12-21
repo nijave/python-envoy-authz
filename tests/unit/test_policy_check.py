@@ -1,27 +1,19 @@
-"""Hostname selection, policy enforcement and Stage 1 opt-in behavior through
-AuthorizationService.Check.
+"""Hostname selection, policy enforcement and mandatory-POLICY_DIR behavior
+through AuthorizationService.Check.
 
-Cedar-mode tests run against `ha_config` (the session policy snapshot). The
-Stage 1 opt-in tests build a `policy_dir=None` servicer to pin the legacy
-certificate gate that stays active until every deployment sets POLICY_DIR.
+Cedar-mode tests run against `ha_config` (the session policy snapshot). Cedar
+policy enforcement is mandatory: every servicer here loads a policy directory
+at startup, and an empty, missing or malformed directory is fatal.
 """
 
 from dataclasses import replace
 
 import pytest
-import respx
 import yaml
 from envoy.service.auth.v3 import external_auth_pb2
 from google.rpc import code_pb2
 
 from envoy_authz.grpc_service import AuthorizationService
-
-
-def _legacy_config(ha_config):
-    """A Config with POLICY_DIR unset: the Stage 1 legacy gate."""
-    settings = ha_config.settings.model_copy(update={"policy_dir": None})
-    return replace(ha_config, settings=settings)
-
 
 # ---- Cedar enforcement: hostname selection and plugin dispatch ----
 
@@ -427,211 +419,34 @@ def test_service_certificates_are_host_scoped(
         assert not resp.HasField("ok_response")
 
 
-# ---- Stage 1 opt-in: the legacy gate (POLICY_DIR unset) ----
+# ---- POLICY_DIR is mandatory: a bad directory is fatal ----
 
 
-def test_legacy_mode_starts_without_policy_directory(
-    ha_config, check_request, trusted_client_cert_pem, caplog
-):
-    """POLICY_DIR=None must start cleanly with no policy directory and keep
-    the legacy certificate gate: a verified cert on an arbitrary unlisted
-    host is allowed with nothing injected."""
-    import logging
+def test_default_policy_dir_is_mandatory(ha_config, monkeypatch):
+    """POLICY_DIR is required, with /etc/envoy-authz/policy.d as the shipped
+    default; startup fails when that directory is absent."""
+    from envoy_authz.config import Settings
 
-    svc = AuthorizationService(_legacy_config(ha_config))
-    assert svc._policy is None
-
-    with caplog.at_level(logging.INFO, logger="envoy_authz.grpc_service"):
-        req = check_request(
-            host="unlisted.example.test",
-            path="/anything",
-            client_cert_pem=trusted_client_cert_pem,
-        )
-        resp = svc.Check(req, None)
-
-    assert resp.status.code == code_pb2.OK
-    assert not resp.ok_response.headers
-    assert any(
-        "Cedar policy enforcement disabled" in r.getMessage() for r in caplog.records
+    monkeypatch.delenv("POLICY_DIR", raising=False)
+    default = Settings.model_fields["policy_dir"].default
+    assert default == "/etc/envoy-authz/policy.d"
+    settings = ha_config.settings.model_copy(
+        update={"policy_dir": "/etc/envoy-authz/policy.d"}
     )
-
-
-@pytest.mark.parametrize("source_address", ["10.1.2.3", "10.0.0.1", "192.168.1.5"])
-def test_legacy_metrics_bypass_allows_rfc1918(
-    ha_config, check_request, frigate_secret, source_address
-):
-    """The no-cert /api/metrics bypass stays active without POLICY_DIR and
-    still injects X-Proxy-Secret with `append` unset (PR #80)."""
-    svc = AuthorizationService(_legacy_config(ha_config))
-    req = check_request(
-        host="frigate.apps.somemissing.info",
-        path="/api/metrics",
-        source_address=source_address,
-    )
-    resp = svc.Check(req, None)
-    assert resp.status.code == code_pb2.OK
-    injected = [h for h in resp.ok_response.headers if h.header.key == "X-Proxy-Secret"]
-    assert [h.header.value for h in injected] == [frigate_secret]
-    assert not injected[0].HasField("append")
-
-
-@pytest.mark.parametrize(
-    "source_address",
-    ["203.0.113.7", "172.32.0.1", "::1", "not-an-address"],
-)
-def test_legacy_metrics_bypass_denies_non_rfc1918(
-    ha_config, check_request, source_address
-):
-    svc = AuthorizationService(_legacy_config(ha_config))
-    req = check_request(
-        host="frigate.apps.somemissing.info",
-        path="/api/metrics",
-        source_address=source_address,
-    )
-    resp = svc.Check(req, None)
-    assert resp.status.code == code_pb2.PERMISSION_DENIED
-    assert resp.denied_response.status.code == 403
-    leaked = {h.header.key for h in resp.denied_response.headers}
-    assert "X-Proxy-Secret" not in leaked
-
-
-def test_legacy_metrics_bypass_denies_missing_source(ha_config, check_request):
-    svc = AuthorizationService(_legacy_config(ha_config))
-    req = check_request(host="frigate.apps.somemissing.info", path="/api/metrics")
-    resp = svc.Check(req, None)
-    assert resp.status.code == code_pb2.PERMISSION_DENIED
-
-
-@respx.mock
-def test_legacy_mode_federates_vikunja_with_overwrite(
-    grpc_servicer, ha_config, email_client_cert_pem, monkeypatch
-):
-    """The legacy gate still federates: the injected Vikunja bearer must
-    overwrite (never append after) a client-supplied Authorization header."""
-    import time
-
-    import httpx
-    import jwt as pyjwt
-
-    monkeypatch.setenv("SECRET_KEY", "test-secret-key")
-    bearer = pyjwt.encode(
-        {"id": "1", "exp": int(time.time()) + 600, "type": "access"},
-        "test-secret-key",
-        algorithm="HS256",
-    )
-    respx.post("http://localhost:3456/api/v1/auth/openid/broker/callback").mock(
-        return_value=httpx.Response(
-            200,
-            headers={"set-cookie": "vikunja_refresh_token=fresh-rt; HttpOnly"},
-            json={"token": bearer},
-        )
-    )
-    svc = AuthorizationService(_legacy_config(ha_config))
-    req = grpc_servicer.check_request(
-        host="vikunja.example.com",
-        path="/api/v1",
-        client_cert_pem=email_client_cert_pem,
-        bearer="the-clients-own-token",
-    )
-    resp = svc.Check(req, None)
-    assert resp.status.code == code_pb2.OK
-    injected = [h for h in resp.ok_response.headers if h.header.key == "Authorization"]
-    assert len(injected) == 1
-    assert injected[0].header.value == f"Bearer {bearer}"
-    assert not injected[0].HasField("append")
-
-
-def test_legacy_app_authorize_redirect_is_not_cacheable(
-    grpc_servicer, ha_config, email_client_cert_pem
-):
-    """The legacy gate's 302 carries a live code in Location and must be
-    no-store (PR #89)."""
-    import base64
-    import hashlib
-    from urllib.parse import parse_qs, urlparse
-
-    def _s256(verifier: str) -> str:
-        return (
-            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-            .rstrip(b"=")
-            .decode()
-        )
-
-    svc = AuthorizationService(_legacy_config(ha_config))
-    req = grpc_servicer.check_request(
-        host="vikunja.example.com",
-        path=(
-            "/oauth/authorize?response_type=code&client_id=vikunja-flutter"
-            "&redirect_uri=vikunja-flutter%3A%2F%2Fcallback"
-            f"&code_challenge={_s256('a' * 64)}&code_challenge_method=S256&state=s"
-        ),
-        client_cert_pem=email_client_cert_pem,
-        headers={"sec-fetch-dest": "document"},
-    )
-    resp = svc.Check(req, None)
-    assert resp.denied_response.status.code == 302
-    location = {h.header.key: h.header.value for h in resp.denied_response.headers}[
-        "Location"
-    ]
-    assert parse_qs(urlparse(location).query)["code"][0]
-    headers = {h.header.key: h.header.value for h in resp.denied_response.headers}
-    assert headers["Cache-Control"] == "no-store"
-
-
-def test_legacy_logs_and_spans_sanitize_and_truncate_paths(
-    ha_config, check_request, trusted_client_cert_pem, caplog
-):
-    """Both the log record and the span attribute must strip query strings and
-    cap length in legacy mode too (PR #84)."""
-    import logging
-    from unittest.mock import MagicMock
-
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
-        InMemorySpanExporter,
-    )
-
-    svc = AuthorizationService(_legacy_config(ha_config))
-    request = check_request(
-        host="unlisted.example.test",
-        path="/" + "a" * 400 + "?code=SUPERSECRET&state=STATEVALUE",
-        client_cert_pem=trusted_client_cert_pem,
-    )
-    caplog.set_level(logging.INFO, logger="envoy_authz.grpc_service")
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracer = provider.get_tracer("test")
-    with tracer.start_as_current_span("Check"):
-        svc.Check(request, MagicMock())
-
-    received = [r for r in caplog.records if r.getMessage() == "Request received"]
-    assert received[0].path == "/" + "a" * 252 + "..."
-
-    spans = exporter.get_finished_spans()
-    assert len(spans) == 1
-    sanitized = spans[0].attributes["authz.path"]
-    assert len(sanitized) <= 256
-    assert sanitized.endswith("...")
-    assert "?" not in sanitized
-    assert "SUPERSECRET" not in sanitized
-    assert "STATEVALUE" not in sanitized
-
-
-# ---- Strict opt-in boundary: setting POLICY_DIR wrong is fatal ----
+    with pytest.raises((OSError, ValueError)):
+        AuthorizationService(replace(ha_config, settings=settings))
 
 
 @pytest.mark.parametrize("policy_dir", ["", "   "])
-def test_empty_policy_dir_never_falls_back_to_legacy(ha_config, policy_dir):
-    """Once POLICY_DIR is set, an empty value is a startup failure — silently
-    serving the weaker legacy gate would mask a broken deployment."""
+def test_empty_policy_dir_fails_startup(ha_config, policy_dir):
+    """An empty POLICY_DIR value is a startup failure — silently serving with
+    no policy set would mask a broken deployment."""
     settings = ha_config.settings.model_copy(update={"policy_dir": policy_dir})
     with pytest.raises(ValueError, match="empty policy directory"):
         AuthorizationService(replace(ha_config, settings=settings))
 
 
-def test_missing_policy_directory_never_falls_back_to_legacy(ha_config, tmp_path):
+def test_missing_policy_directory_fails_startup(ha_config, tmp_path):
     settings = ha_config.settings.model_copy(
         update={"policy_dir": str(tmp_path / "does-not-exist")}
     )
@@ -639,7 +454,7 @@ def test_missing_policy_directory_never_falls_back_to_legacy(ha_config, tmp_path
         AuthorizationService(replace(ha_config, settings=settings))
 
 
-def test_malformed_policy_directory_never_falls_back_to_legacy(ha_config, tmp_path):
+def test_malformed_policy_directory_fails_startup(ha_config, tmp_path):
     (tmp_path / "broken.yaml").write_text("hosts: [unclosed")
     settings = ha_config.settings.model_copy(update={"policy_dir": str(tmp_path)})
     with pytest.raises(ValueError):
